@@ -1,0 +1,234 @@
+// Holiday & Seasons Fun: what every game shares. Sounds placed left and right, a
+// game clock that stops while paused, the pause menu, best scores, and the
+// start and end of each game.
+
+sound@[] g_shots;
+sound@[] g_loops;
+string g_status = "";      // said when you press S during a game
+bool g_game_stopped = false;
+uint64 g_game_start = 0;
+uint64 g_paused_total = 0;
+
+// Milliseconds since the game started, not counting pauses.
+int game_ms() {
+	return int(ticks() - g_game_start - g_paused_total);
+}
+
+void clean_shots() {
+	for (int i = int(g_shots.length()) - 1; i >= 0; i--) {
+		if (!g_shots[i].playing) {
+			g_shots[i].close();
+			g_shots.remove_at(i);
+		}
+	}
+	while (g_shots.length() > 24) {
+		g_shots[0].close();
+		g_shots.remove_at(0);
+	}
+}
+
+// Plays a sound once. pan: -100 left to 100 right. pitch: 100 is normal.
+// vol: 0 is full, lower numbers (like -10) are softer.
+sound@ sfx(const string&in name, float pan = 0, float pitch = 100, float vol = 0) {
+	sound s;
+	if (!s.load("sounds/" + name + ".wav")) return s;
+	s.pan = pan;
+	s.pitch = pitch;
+	s.volume = vol;
+	s.play();
+	g_shots.insert_last(s);
+	return s;
+}
+
+sound@ sfx_loop(const string&in name, float pan = 0, float pitch = 100, float vol = 0) {
+	sound s;
+	if (!s.load("sounds/" + name + ".wav")) return s;
+	s.pan = pan;
+	s.pitch = pitch;
+	s.volume = vol;
+	s.play_looped();
+	g_loops.insert_last(s);
+	return s;
+}
+
+void stop_loop(sound@ s) {
+	if (@s == null) return;
+	s.close();
+	for (uint i = 0; i < g_loops.length(); i++) {
+		if (g_loops[i] is s) {
+			g_loops.remove_at(i);
+			break;
+		}
+	}
+}
+
+void stop_all_game_sounds() {
+	for (uint i = 0; i < g_loops.length(); i++) g_loops[i].close();
+	g_loops.resize(0);
+	for (uint i = 0; i < g_shots.length(); i++) g_shots[i].close();
+	g_shots.resize(0);
+}
+
+// Pause: everything stops until you choose to keep playing or stop.
+void game_pause() {
+	uint64 began = ticks();
+	for (uint i = 0; i < g_loops.length(); i++) g_loops[i].pause();
+	for (uint i = 0; i < g_shots.length(); i++) g_shots[i].pause();
+	sfx("pause");
+	menu@ m = make_menu("Paused." + nav_hint());
+	m.add_item("Keep playing", "go");
+	m.add_item("Hear the score", "score");
+	m.add_item("Stop this game", "stop");
+	while (true) {
+		string c = run_menu(m);
+		if (c == "score") {
+			say(g_status, true);
+			m.automatic_intro = false;
+			continue;
+		}
+		if (c == "stop") g_game_stopped = true;
+		break;
+	}
+	for (uint i = 0; i < g_loops.length(); i++) g_loops[i].play_looped();
+	for (uint i = 0; i < g_shots.length(); i++) if (g_shots[i].position > 0) g_shots[i].play();
+	g_paused_total += ticks() - began;
+	clear_keys();
+}
+
+void clear_keys() {
+	wait(20);
+	touch_release_simulated_keys();
+	g_click_ready = false;
+}
+
+// One small step of a game. Returns false when the game should stop.
+bool game_step() {
+	wait(5);
+	touch_monitor();
+	touch_release_simulated_keys();
+	clean_shots();
+	check_reminders(true);
+	if (key_pressed(KEY_S)) say(g_status, true);
+	if (back_pressed()) game_pause();
+	g_screen.draw_game();
+	return !g_game_stopped;
+}
+
+// Waits a while, still drawing and listening for pause.
+bool game_wait(int ms) {
+	uint64 until = ticks() + ms;
+	while (ticks() < until) {
+		if (!game_step()) return false;
+	}
+	return true;
+}
+
+// Which arrow was pressed this step: 0 none, 1 left, 2 up, 3 right, 4 down.
+// On a phone, swipes press the same arrows.
+int arrow_pressed() {
+	if (key_pressed(KEY_LEFT)) return 1;
+	if (key_pressed(KEY_UP)) return 2;
+	if (key_pressed(KEY_RIGHT)) return 3;
+	if (key_pressed(KEY_DOWN)) return 4;
+	return 0;
+}
+
+bool enter_pressed() {
+	return key_pressed(KEY_RETURN) || key_pressed(KEY_NUMPAD_ENTER) || key_pressed(KEY_SPACE);
+}
+
+// Left -100, middle 0, right 100, spread over any number of spots.
+float spot_pan(int spot, int spots) {
+	if (spots <= 1) return 0;
+	return -75.0 + 150.0 * float(spot) / float(spots - 1);
+}
+
+// ---- Levels ----
+// Every game has 60 levels. Level 1 is gentle; each level is a little
+// faster, longer or trickier, and level 60 is the hardest. Pass a level to
+// open the next one. Progress is saved for the player who is signed in.
+
+int g_level = 1;
+
+// 0.0 at level 1, 1.0 at level 60.
+float lv() { return float(g_level - 1) / 59.0; }
+int lv_i(int a, int b) { return a + int(float(b - a) * lv() + 0.5); }
+float lv_f(float a, float b) { return a + (b - a) * lv(); }
+
+// Says the level's goal, offers Start. Returns false if the player went back.
+bool game_intro(const string&in title, const string&in how, const string&in goal) {
+	string head = title + ", level " + g_level + ". Goal: " + goal;
+	bool first_time = g_progress.get("played." + g_current_game) == 0;
+	string spoken = first_time ? head + " " + how : head;
+	while (true) {
+		menu@ m = make_menu(spoken + nav_hint());
+		m.add_item("Start level " + g_level, "start");
+		m.add_item("Hear how to play", "again");
+		m.add_item("Go back", "back");
+		g_screen.subheading = head;
+		string c = run_menu(m);
+		g_screen.subheading = "";
+		if (c == "start") break;
+		if (c == "again") {
+			spoken = head + " " + how;
+			continue;
+		}
+		return false;
+	}
+	stop_all_game_sounds();
+	g_game_stopped = false;
+	g_paused_total = 0;
+	g_status = "";
+	clear_keys();
+	sfx("game_start");
+	say("Level " + g_level + ". Get ready.", true);
+	wait(1300);
+	g_game_start = ticks();
+	return true;
+}
+
+string g_current_game = "";
+bool g_last_passed = false;
+string g_last_game_message = "";
+
+// Says how it went, and saves the score and the level for this player.
+void level_end(const string&in title, int score, const string&in unit, bool passed, const string&in extra) {
+	stop_all_game_sounds();
+	g_pic.active = false;
+	g_screen.heading = APP_NAME;
+	bool stopped = g_game_stopped;
+	if (stopped) passed = false;
+	int old_best = g_progress.best(g_current_game, g_level);
+	bool new_best = g_progress.record(g_current_game, g_level, score, passed);
+	g_last_passed = passed;
+	string msg = stopped ? "Game stopped. " : "";
+	if (!stopped && !extra.empty()) msg += extra + " ";
+	msg += "You got " + score + " " + (score == 1 ? one_of(unit) : unit) + ".";
+	if (passed) {
+		msg += " Level " + g_level + " passed!";
+		if (g_level < LEVELS) msg += " Level " + (g_level + 1) + " is open.";
+		else msg += " You beat all 60 levels!";
+		sfx("new_best");
+	} else {
+		if (!stopped) msg += " Level " + g_level + " not passed yet. Try again!";
+		sfx("game_over");
+	}
+	if (new_best && old_best > 0) msg += " A new best for this level! Your best was " + old_best + ".";
+	else if (!new_best) msg += " Your best on this level is " + g_progress.best(g_current_game, g_level) + ".";
+	g_game_stopped = false;
+	say(msg, true);
+	g_last_game_message = msg;
+	wait(400);
+	clear_keys();
+}
+
+// "1 gift", not "1 gifts".
+string one_of(const string&in unit) {
+	if (unit == "candies") return "candy";
+	if (unit == "courses served") return "course served";
+	if (unit == "dishes passed") return "dish passed";
+	if (unit == "good choices") return "good choice";
+	if (unit == "pairs matched") return "pair matched";
+	if (unit.substr(unit.length() - 1) == "s") return unit.substr(0, unit.length() - 1);
+	return unit;
+}

@@ -1,0 +1,896 @@
+// Holiday & Seasons Fun: a talking calendar with reminders, a game for every
+// holiday and season, and Memory Match for each, with 60 levels per game.
+// Players sign in, and each player's reminders and progress are saved.
+// For Windows, Linux and Sona, and Android, made with NVGT.
+// Everything is spoken through the screen reader (NVDA, Linda or Orca,
+// TalkBack), with pictures, mouse and touch for people who can see.
+
+#pragma asset "sounds"
+#pragma asset "fonts"
+#pragma document "README.txt"
+
+#include "menu.nvgt"
+#include "src/dates.nvgt"
+#include "src/reminders.nvgt"
+#include "src/speech_touch.nvgt"
+#include "src/screen.nvgt"
+#include "src/game_kit.nvgt"
+#include "src/games.nvgt"
+#include "src/memory_seasons.nvgt"
+#include "src/profiles.nvgt"
+
+const string VERSION = "1.0.0";
+const string APP_NAME = "Holiday & Seasons Fun";
+
+string g_folder;           // where reminders, scores and settings are kept
+ReminderBook g_book;
+int g_volume = 0;
+timer g_reminder_timer;
+timer g_heartbeat_timer;
+bool g_ringing = false;
+
+// ---- Settings ----
+
+string settings_path() { return g_folder + "/settings.cfg"; }
+
+void load_settings() {
+	g_volume = 0;
+	g_clock_24 = false;
+	g_allday_minutes = 540;
+	g_touch_mode = TOUCH_MODE_TAP;
+	if (!file_exists(settings_path())) return;
+	string[]@ lines = file_get_contents(settings_path()).split("\n");
+	for (uint i = 0; i < lines.length(); i++) {
+		string l = lines[i].trim_whitespace();
+		int eq = l.find("=");
+		if (eq <= 0) continue;
+		string k = l.substr(0, eq);
+		string v = l.substr(eq + 1);
+		if (k == "volume") g_volume = parse_int(v);
+		else if (k == "clock24") g_clock_24 = v == "1";
+		else if (k == "allday") g_allday_minutes = parse_int(v);
+		else if (k == "touch_mode") g_touch_mode = parse_int(v);
+	}
+	if (g_volume < -30 || g_volume > 0) g_volume = 0;
+	if (g_allday_minutes < 0 || g_allday_minutes >= 1440) g_allday_minutes = 540;
+	if (g_touch_mode < 0 || g_touch_mode > 2) g_touch_mode = TOUCH_MODE_TAP;
+}
+
+void save_settings() {
+	file_put_contents(settings_path(), "volume=" + g_volume + "\nclock24=" + (g_clock_24 ? 1 : 0) + "\nallday=" + g_allday_minutes + "\ntouch_mode=" + g_touch_mode + "\n");
+	sound_master_volume = float(g_volume);
+}
+
+// ---- Menus ----
+
+void hf_menu_callback(menu@ m, string data) {
+	touch_monitor();
+	touch_release_simulated_keys();
+	check_reminders(false);
+	if (key_pressed(KEY_AC_BACK)) {
+		simulate_key_down(KEY_ESCAPE);
+		g_back_escape_down = true;
+	}
+	if (system_is_mobile) {
+		if (key_pressed(KEY_RIGHT)) {
+			g_last_input_ms = ticks();
+			simulate_key_down(KEY_DOWN);
+			g_menu_sim_key = KEY_DOWN;
+		} else if (key_pressed(KEY_LEFT)) {
+			g_last_input_ms = ticks();
+			simulate_key_down(KEY_UP);
+			g_menu_sim_key = KEY_UP;
+		}
+	}
+	// S (or a long press on a phone): the date and time.
+	if (key_pressed(KEY_S) && !key_down(KEY_LCTRL) && !key_down(KEY_RCTRL)) say(now_text(), true);
+	int clicked = g_screen.draw_menu(m);
+	if (clicked >= 0) {
+		m.set_focused_item(clicked, false);
+		simulate_key_down(KEY_RETURN);
+		g_menu_sim_key = KEY_RETURN;
+	}
+}
+
+menu@ make_menu(string intro) {
+	menu m;
+	m.intro_text = intro;
+	m.click_sound = "menu_move";
+	m.select_sound = "menu_select";
+	m.edge_sound = "menu_edge";
+	m.open_sound = "menu_open";
+	m.close_sound = "menu_close";
+	m.sounds_prefix = "sounds/";
+	m.sounds_suffix = ".wav";
+	m.wrap = true;
+	m.focus_first_item = true;
+	m.first_letter_nav = false;
+	@m.background_callback = hf_menu_callback;
+	return m;
+}
+
+string nav_hint() {
+	if (system_is_mobile) return " Swipe to move, double tap to choose.";
+	return " Arrows to move, Enter to choose, Escape to go back.";
+}
+
+// Runs a menu; returns the chosen item's id, or "" for Escape or Back.
+string run_menu(menu@ m) {
+	int idx = m.run();
+	if (idx < 0) return "";
+	return m.selected_item_id;
+}
+
+string now_text() {
+	calendar c;
+	return "It is " + time_text(c.hour * 60 + c.minute) + " on " + date_long(today_dn()) + ".";
+}
+
+// ---- Reminders ringing ----
+
+void check_reminders(bool in_game) {
+	if (g_ringing) return;
+	if (g_heartbeat_timer.elapsed > 30000) {
+		g_heartbeat_timer.restart();
+		g_book.heartbeat();
+	}
+	if (g_reminder_timer.elapsed < 1000) return;
+	g_reminder_timer.restart();
+	int64 occ;
+	Reminder@ r = g_book.due_now(abs_now(), occ);
+	if (@r == null) return;
+	g_ringing = true;
+	uint64 began = ticks();
+	if (in_game) {
+		for (uint i = 0; i < g_loops.length(); i++) g_loops[i].pause();
+	}
+	ring_reminder(r, occ);
+	if (in_game) {
+		for (uint i = 0; i < g_loops.length(); i++) g_loops[i].play_looped();
+		g_paused_total += ticks() - began;
+	}
+	g_ringing = false;
+	clear_keys();
+}
+
+void ring_reminder(Reminder@ r, int64 occ) {
+	r.last_rung = occ;
+	r.snooze_until = 0;
+	g_book.save();
+	int occ_dn = int(occ / 1440);
+	string when = r.all_day() ? relative_days(occ_dn, today_dn()) : time_text(r.minutes) + " " + relative_days(occ_dn, today_dn());
+	string msg = "Reminder: " + r.text + ". " + when + ".";
+	sound bell;
+	bell.load("sounds/reminder.wav");
+	bell.play();
+	wait(600);
+	timer again;
+	menu@ m = make_menu(msg);
+	m.allow_escape = false;
+	m.add_item("Got it", "ok");
+	m.add_item("Snooze 10 minutes", "10");
+	m.add_item("Snooze 1 hour", "60");
+	m.add_item("Hear it again", "again");
+	g_screen.subheading = msg;
+	while (true) {
+		string c = run_menu(m);
+		if (c == "again") {
+			bell.play();
+			m.automatic_intro = true;
+			continue;
+		}
+		if (c == "10" || c == "60") {
+			r.snooze_until = abs_now() + parse_int(c);
+			say("I will remind you again in " + (c == "10" ? "10 minutes." : "1 hour."), true);
+			sfx("saved");
+		} else say("OK.", true);
+		break;
+	}
+	g_screen.subheading = "";
+	g_book.save();
+	wait(300);
+}
+
+// ---- Pickers ----
+
+// Chooses a date with menus. Returns -1 if you went back.
+int pick_date(int start, const string&in what) {
+	int dn = start;
+	while (true) {
+		int y, mo, d;
+		civil_from_days(dn, y, mo, d);
+		menu@ m = make_menu(what + " " + date_long(dn) + "." + nav_hint());
+		m.add_item("Use " + date_long(dn), "done");
+		m.add_item("Month: " + month_names[mo - 1], "month");
+		m.add_item("Day: " + d, "day");
+		m.add_item("Year: " + y, "year");
+		m.add_item("Today", "today");
+		m.add_item("Tomorrow", "tomorrow");
+		m.add_item("Next week, same day", "week");
+		string c = run_menu(m);
+		if (c == "") return -1;
+		if (c == "done") return dn;
+		if (c == "today") dn = today_dn();
+		else if (c == "tomorrow") dn = today_dn() + 1;
+		else if (c == "week") dn += 7;
+		else if (c == "month") {
+			menu@ mm = make_menu("Which month?");
+			for (int i = 0; i < 12; i++) mm.add_item(month_names[i], "" + (i + 1));
+			mm.set_focused_item(mo - 1, false);
+			mm.focus_first_item = false;
+			string v = run_menu(mm);
+			if (v != "") {
+				int nm = parse_int(v);
+				int nd = d > days_in_month(y, nm) ? days_in_month(y, nm) : d;
+				dn = day_number(y, nm, nd);
+			}
+		} else if (c == "day") {
+			menu@ md = make_menu("Which day of " + month_names[mo - 1] + "?");
+			for (int i = 1; i <= days_in_month(y, mo); i++) md.add_item(i + ", " + weekday_names[weekday_of(day_number(y, mo, i))], "" + i);
+			md.set_focused_item(d - 1, false);
+			md.focus_first_item = false;
+			string v = run_menu(md);
+			if (v != "") dn = day_number(y, mo, parse_int(v));
+		} else if (c == "year") {
+			menu@ my = make_menu("Which year?");
+			int ty = dn_year(today_dn());
+			for (int i = ty - 1; i <= ty + 10; i++) my.add_item("" + i, "" + i);
+			my.set_focused_item(y - (ty - 1), false);
+			my.focus_first_item = false;
+			string v = run_menu(my);
+			if (v != "") {
+				int ny = parse_int(v);
+				int nd = d > days_in_month(ny, mo) ? days_in_month(ny, mo) : d;
+				dn = day_number(ny, mo, nd);
+			}
+		}
+	}
+	return -1;
+}
+
+// Chooses a time of day in minutes, -1 for all day, or -2 if you went back.
+int pick_time(int current, bool allow_all_day) {
+	menu@ m = make_menu("What time?" + nav_hint());
+	if (allow_all_day) m.add_item("All day, rings at " + time_text(g_allday_minutes), "all");
+	int focus_hour = current >= 0 ? current / 60 : 8;
+	for (int h = 0; h < 24; h++) {
+		string label = time_text(h * 60);
+		if (h == 0) label += ", midnight";
+		if (h == 12) label += ", noon";
+		m.add_item(label, "" + h);
+	}
+	m.set_focused_item(focus_hour + (allow_all_day ? 1 : 0), false);
+	m.focus_first_item = false;
+	string c = run_menu(m);
+	if (c == "") return -2;
+	if (c == "all") return -1;
+	int h = parse_int(c);
+	menu@ mm = make_menu("Minutes after " + time_text(h * 60) + "?");
+	for (int mi = 0; mi < 60; mi += 5) mm.add_item(time_text(h * 60 + mi), "" + mi);
+	string v = run_menu(mm);
+	if (v == "") return -2;
+	return h * 60 + parse_int(v);
+}
+
+int pick_repeat(int current) {
+	menu@ m = make_menu("How often?" + nav_hint());
+	for (int i = 0; i < 5; i++) m.add_item(repeat_names[i], "" + i);
+	m.set_focused_item(current, false);
+	m.focus_first_item = false;
+	string c = run_menu(m);
+	if (c == "") return -1;
+	return parse_int(c);
+}
+
+int pick_early(int current) {
+	menu@ m = make_menu("When should it ring?" + nav_hint());
+	int focus = 0;
+	for (uint i = 0; i < early_choices.length(); i++) {
+		m.add_item(early_name(early_choices[i]), "" + early_choices[i]);
+		if (early_choices[i] == current) focus = i;
+	}
+	m.set_focused_item(focus, false);
+	m.focus_first_item = false;
+	string c = run_menu(m);
+	if (c == "") return -1;
+	return parse_int(c);
+}
+
+string[] quick_words = {"Take my medicine", "Doctor appointment", "Dentist appointment", "Birthday", "Call family", "Pay a bill", "Take out the trash", "Church", "Buy a gift", "Grocery shopping", "Haircut", "Feed the pet"};
+
+string pick_words(const string&in current) {
+	menu@ m = make_menu("What should I remind you about?" + nav_hint());
+	m.add_item("Type my own words", "type");
+	for (uint i = 0; i < quick_words.length(); i++) m.add_item(quick_words[i], "q" + i);
+	string c = run_menu(m);
+	if (c == "") return "";
+	if (c == "type") {
+		return ask_text("Type what to remind you about.", current);
+	}
+	return quick_words[parse_int(c.substr(1))];
+}
+
+// ---- Adding and changing reminders ----
+
+void add_reminder(int on_dn, const string&in words = "", int repeat = -1) {
+	Reminder r;
+	r.text = words.empty() ? pick_words("") : words;
+	if (r.text.empty()) return;
+	// Quick times for reminders later today.
+	menu@ q = make_menu("When? " + r.text + "." + nav_hint());
+	q.add_item("Pick a day and time", "pick");
+	if (on_dn == today_dn() || on_dn < 0) {
+		q.add_item("In 10 minutes", "10");
+		q.add_item("In 30 minutes", "30");
+		q.add_item("In 1 hour", "60");
+		q.add_item("Tomorrow at 9 AM", "tomorrow");
+	}
+	string qc = run_menu(q);
+	if (qc == "") return;
+	if (qc == "pick") {
+		int dn = pick_date(on_dn >= 0 ? on_dn : today_dn(), "Day:");
+		if (dn < 0) return;
+		r.start_dn = dn;
+		int t = pick_time(-1, true);
+		if (t == -2) return;
+		r.minutes = t;
+		int rp = repeat >= 0 ? repeat : pick_repeat(REPEAT_ONCE);
+		if (rp < 0) return;
+		r.repeat = rp;
+		int e = pick_early(r.all_day() ? 0 : 0);
+		if (e < 0) return;
+		r.early = e;
+	} else if (qc == "tomorrow") {
+		r.start_dn = today_dn() + 1;
+		r.minutes = 9 * 60;
+	} else {
+		int64 at = abs_now() + parse_int(qc);
+		r.start_dn = int(at / 1440);
+		r.minutes = int(at % 1440);
+	}
+	g_book.add(r);
+	sfx("saved");
+	say("Saved. " + r.describe() + ".", true);
+	wait(300);
+}
+
+void reminder_menu(Reminder@ r) {
+	while (true) {
+		menu@ m = make_menu(r.describe() + "." + nav_hint());
+		m.add_item("Hear it: " + r.describe(), "hear");
+		m.add_item("Change the words", "words");
+		m.add_item("Change the day", "day");
+		m.add_item("Change the time", "time");
+		m.add_item("How often: " + repeat_names[r.repeat], "repeat");
+		m.add_item("Rings: " + early_name(r.early), "early");
+		m.add_item("Delete this reminder", "delete");
+		m.add_item("Go back", "back");
+		string c = run_menu(m);
+		if (c == "" || c == "back") return;
+		if (c == "hear") say(r.describe(), true);
+		else if (c == "words") {
+			string w = pick_words(r.text);
+			if (!w.empty()) r.text = w;
+		} else if (c == "day") {
+			int dn = pick_date(r.start_dn, "Day:");
+			if (dn >= 0) r.start_dn = dn;
+		} else if (c == "time") {
+			int t = pick_time(r.minutes, true);
+			if (t != -2) r.minutes = t;
+		} else if (c == "repeat") {
+			int rp = pick_repeat(r.repeat);
+			if (rp >= 0) r.repeat = rp;
+		} else if (c == "early") {
+			int e = pick_early(r.early);
+			if (e >= 0) r.early = e;
+		} else if (c == "delete") {
+			menu@ y = make_menu("Delete " + r.text + "?");
+			y.add_item("No, keep it", "no");
+			y.add_item("Yes, delete it", "yes");
+			if (run_menu(y) == "yes") {
+				g_book.remove(r);
+				sfx("deleted");
+				say("Deleted.", true);
+				wait(300);
+				return;
+			}
+			continue;
+		}
+		if (c != "hear") {
+			r.last_rung = 0;
+			r.snooze_until = 0;
+			// Do not ring for a time already past today.
+			int occ = r.next_day(today_dn());
+			if (occ == today_dn() && abs_minutes(occ, r.ring_minutes()) <= abs_now()) r.last_rung = abs_minutes(occ, r.ring_minutes());
+			g_book.save();
+			sfx("saved");
+		}
+	}
+}
+
+void upcoming_menu() {
+	while (true) {
+		menu@ m = make_menu("Upcoming reminders, the next 60 days." + nav_hint());
+		int today = today_dn();
+		Reminder@[] refs;
+		for (int dn = today; dn < today + 60 && refs.length() < 200; dn++) {
+			Reminder@[] list = g_book.on_day(dn);
+			for (uint i = 0; i < list.length(); i++) {
+				Reminder@ r = list[i];
+				string when = relative_days(dn, today);
+				if (dn - today > 1) when = date_long(dn) + ", " + when;
+				else when = when.substr(0, 1).upper() + when.substr(1);
+				m.add_item(when + ", " + (r.all_day() ? "all day" : time_text(r.minutes)) + ": " + r.text, "" + refs.length());
+				refs.insert_last(r);
+			}
+		}
+		if (refs.length() == 0) m.add_item("No reminders in the next 60 days.", "none");
+		m.add_item("All my reminders, " + g_book.items.length(), "all");
+		m.add_item("Add a reminder", "add");
+		m.add_item("Go back", "back");
+		string c = run_menu(m);
+		if (c == "" || c == "back") return;
+		if (c == "none") continue;
+		if (c == "add") add_reminder(-1);
+		else if (c == "all") all_reminders_menu();
+		else reminder_menu(refs[parse_int(c)]);
+	}
+}
+
+void all_reminders_menu() {
+	while (true) {
+		menu@ m = make_menu("All my reminders." + nav_hint());
+		for (uint i = 0; i < g_book.items.length(); i++) m.add_item(g_book.items[i].describe(), "" + i);
+		if (g_book.items.length() == 0) m.add_item("You have no reminders yet.", "none");
+		m.add_item("Go back", "back");
+		string c = run_menu(m);
+		if (c == "" || c == "back") return;
+		if (c == "none") continue;
+		reminder_menu(g_book.items[parse_int(c)]);
+	}
+}
+
+// ---- Days and the calendar ----
+
+string day_summary(int dn) {
+	string s = date_long(dn) + ", " + relative_days(dn, today_dn()) + ".";
+	Holiday@[] hs = holidays_on(dn);
+	for (uint i = 0; i < hs.length(); i++) s += " " + hs[i].name + "!";
+	Reminder@[] rs = g_book.on_day(dn);
+	if (rs.length() == 0) s += " No reminders.";
+	else {
+		s += rs.length() == 1 ? " 1 reminder: " : " " + rs.length() + " reminders: ";
+		for (uint i = 0; i < rs.length(); i++) {
+			s += (rs[i].all_day() ? "all day" : time_text(rs[i].minutes)) + ", " + rs[i].text + (i + 1 < rs.length() ? "; " : ".");
+		}
+	}
+	return s;
+}
+
+// Short words when moving around the calendar.
+string day_brief(int dn) {
+	string s = weekday_names[weekday_of(dn)] + " " + dn_day(dn);
+	Holiday@[] hs = holidays_on(dn);
+	for (uint i = 0; i < hs.length(); i++) s += ", " + hs[i].name;
+	int n = g_book.on_day(dn).length();
+	if (n > 0) s += ", " + n + (n == 1 ? " reminder" : " reminders");
+	if (dn == today_dn()) s += ", today";
+	return s;
+}
+
+void day_sound(int dn) {
+	if (holidays_on(dn).length() > 0) sfx("holiday_day");
+	else if (g_book.on_day(dn).length() > 0) sfx("reminder_day");
+}
+
+// What you can do on one day. Returns a new day to show in the calendar.
+int day_menu(int dn) {
+	while (true) {
+		menu@ m = make_menu(day_summary(dn) + nav_hint());
+		g_screen.cal_dn = dn;
+		Reminder@[] rs = g_book.on_day(dn);
+		for (uint i = 0; i < rs.length(); i++) m.add_item((rs[i].all_day() ? "All day" : time_text(rs[i].minutes)) + ": " + rs[i].text, "r" + i);
+		m.add_item("Add a reminder on this day", "add");
+		Holiday@[] hs = holidays_on(dn);
+		for (uint i = 0; i < hs.length(); i++) {
+			m.add_item("Play " + game_info(hs[i].game).title + " for " + hs[i].name, "g" + i);
+			m.add_item("About " + hs[i].name, "a" + i);
+		}
+		m.add_item("Go to another date", "goto");
+		m.add_item("Next month", "next");
+		m.add_item("Previous month", "prev");
+		m.add_item("Back to the calendar", "back");
+		string c = run_menu(m);
+		g_screen.cal_dn = -1;
+		if (c == "" || c == "back") return dn;
+		if (c == "add") add_reminder(dn);
+		else if (c == "goto") {
+			int to = pick_date(dn, "Go to");
+			if (to >= 0) return to;
+		} else if (c == "next") return add_months(dn, 1);
+		else if (c == "prev") return add_months(dn, -1);
+		else if (c.substr(0, 1) == "r") reminder_menu(rs[parse_int(c.substr(1))]);
+		else if (c.substr(0, 1) == "g") {
+			Holiday@ h = hs[parse_int(c.substr(1))];
+			g_party_name = h.name;
+			play_game(h.game);
+		} else if (c.substr(0, 1) == "a") {
+			Holiday@ h = hs[parse_int(c.substr(1))];
+			say(h.name + ". " + h.about, true);
+			m.automatic_intro = false;
+		}
+	}
+	return dn;
+}
+
+void calendar_view(int start) {
+	int dn = start;
+	string help = "Calendar. Left and Right arrows move a day, Up and Down a week, Page Up and Page Down a month. Home goes to today. Enter opens the day. S says the whole day. Escape goes back.";
+	if (system_is_mobile) help = "Calendar. Swipe left or right to move a day, up or down to move a week. Double tap to open the day, with more choices. Press Back to go back.";
+	say(help + " " + day_summary(dn), true);
+	clear_keys();
+	while (true) {
+		wait(5);
+		touch_monitor();
+		touch_release_simulated_keys();
+		check_reminders(false);
+		int was = dn;
+		int old_month = dn_month(dn);
+		if (key_pressed(KEY_LEFT)) dn--;
+		else if (key_pressed(KEY_RIGHT)) dn++;
+		else if (key_pressed(KEY_UP)) dn -= 7;
+		else if (key_pressed(KEY_DOWN)) dn += 7;
+		else if (key_pressed(KEY_PAGEUP)) dn = add_months(dn, -1);
+		else if (key_pressed(KEY_PAGEDOWN)) dn = add_months(dn, 1);
+		else if (key_pressed(KEY_HOME)) dn = today_dn();
+		else if (key_pressed(KEY_S) || key_pressed(KEY_SPACE)) say(day_summary(dn), true);
+		else if (key_pressed(KEY_F1)) say(help, true);
+		else if (key_pressed(KEY_RETURN) || key_pressed(KEY_NUMPAD_ENTER)) {
+			dn = day_menu(dn);
+			say(day_summary(dn), true);
+			clear_keys();
+			continue;
+		} else if (back_pressed()) {
+			sfx("menu_close");
+			return;
+		}
+		float cx, cy;
+		if (g_screen.take_click(cx, cy)) {
+			dn = day_menu(dn);
+			say(day_summary(dn), true);
+			clear_keys();
+			continue;
+		}
+		if (dn != was) {
+			if (dn_month(dn) != old_month) {
+				sfx("month_move");
+				say(month_names[dn_month(dn) - 1] + " " + dn_year(dn) + ". " + day_brief(dn), true);
+			} else {
+				sfx(abs(dn - was) >= 7 ? "week_move" : "day_move");
+				say(day_brief(dn), true);
+			}
+			day_sound(dn);
+		}
+		g_screen.draw_calendar(dn, day_summary(dn));
+	}
+}
+
+// ---- Today, holidays and games ----
+
+string next_holiday_text() {
+	int when;
+	int today = today_dn();
+	Holiday@ h = next_holiday(today + 1, when);
+	return h.name + " is " + relative_days(when, today) + ", on " + date_long(when) + ".";
+}
+
+string today_text() {
+	int today = today_dn();
+	string s = "Today is " + date_long(today) + ".";
+	Holiday@[] hs = holidays_on(today);
+	for (uint i = 0; i < hs.length(); i++) s += " Happy " + hs[i].name + "!";
+	string season = season_of(today);
+	if (season_of(today - 1) != season) s += " Today is the first day of " + season_name(season).lower() + "!";
+	else s += " It is " + season_name(season).lower() + ".";
+	s += " " + next_holiday_text();
+	Reminder@[] rs = g_book.on_day(today);
+	if (rs.length() == 0) s += " No reminders today.";
+	else s += rs.length() == 1 ? " 1 reminder today." : " " + rs.length() + " reminders today.";
+	return s;
+}
+
+void today_menu() {
+	while (true) {
+		int today = today_dn();
+		menu@ m = make_menu(day_summary(today) + " " + next_holiday_text() + nav_hint());
+		g_screen.subheading = today_text();
+		Reminder@[] rs = g_book.on_day(today);
+		for (uint i = 0; i < rs.length(); i++) m.add_item((rs[i].all_day() ? "All day" : time_text(rs[i].minutes)) + ": " + rs[i].text, "r" + i);
+		Holiday@[] hs = holidays_on(today);
+		for (uint i = 0; i < hs.length(); i++) m.add_item("Play " + game_info(hs[i].game).title + " for " + hs[i].name, "g" + i);
+		if (hs.length() == 0) m.add_item("Play today's game: Balloon Party", "party");
+		m.add_item("Add a reminder for today", "add");
+		m.add_item("Go back", "back");
+		string c = run_menu(m);
+		g_screen.subheading = "";
+		if (c == "" || c == "back") return;
+		if (c == "add") add_reminder(today);
+		else if (c == "party") {
+			g_party_name = "";
+			play_game("party");
+		} else if (c.substr(0, 1) == "r") reminder_menu(rs[parse_int(c.substr(1))]);
+		else if (c.substr(0, 1) == "g") {
+			Holiday@ h = hs[parse_int(c.substr(1))];
+			g_party_name = h.name;
+			play_game(h.game);
+		}
+	}
+}
+
+// The holidays coming up in the next year, soonest first.
+void holidays_menu() {
+	while (true) {
+		int today = today_dn();
+		int[] whens;
+		Holiday@[] list;
+		for (uint i = 0; i < g_holidays.length(); i++) {
+			int d = next_holiday_dn(g_holidays[i].id, today);
+			uint at = 0;
+			while (at < whens.length() && whens[at] <= d) at++;
+			whens.insert_at(at, d);
+			list.insert_at(at, g_holidays[i]);
+		}
+		menu@ m = make_menu("Holidays, soonest first." + nav_hint());
+		for (uint i = 0; i < list.length(); i++) m.add_item(list[i].name + ", " + date_long(whens[i]) + ", " + relative_days(whens[i], today), "" + i);
+		m.add_item("Go back", "back");
+		string c = run_menu(m);
+		if (c == "" || c == "back") return;
+		Holiday@ h = list[parse_int(c)];
+		int when = whens[parse_int(c)];
+		while (true) {
+			menu@ hm = make_menu(h.name + ", " + date_long(when) + ". " + h.about + nav_hint());
+			hm.add_item("Play " + game_info(h.game).title, "play");
+			hm.add_item("Remind me every year", "remind");
+			hm.add_item("Show it on the calendar", "cal");
+			hm.add_item("Go back", "back");
+			string hc = run_menu(hm);
+			if (hc == "" || hc == "back") break;
+			if (hc == "play") {
+				g_party_name = h.name;
+				play_game(h.game);
+			} else if (hc == "remind") {
+				Reminder r;
+				r.text = h.name;
+				r.start_dn = when;
+				r.minutes = -1;
+				r.repeat = (h.id == "easter" || holiday_dn(h.id, dn_year(when) + 1) != add_months(when, 12)) ? REPEAT_ONCE : REPEAT_YEARLY;
+				r.early = 1440;
+				g_book.add(r);
+				sfx("saved");
+				say("Saved. I will remind you the day before " + h.name + (r.repeat == REPEAT_YEARLY ? ", every year." : ", this year. Its date moves, so add it again next year."), true);
+			} else if (hc == "cal") {
+				calendar_view(when);
+			}
+		}
+	}
+}
+
+// One holiday or season: its own game, or its Memory Match.
+void game_choice(GameInfo@ gi, const string&in day_name) {
+	while (true) {
+		menu@ m = make_menu(gi.holiday + "." + nav_hint());
+		m.add_item("Play " + gi.title + ", " + g_progress.levels_passed(gi.id) + " of 60 levels passed", "main");
+		string mid = "memory_" + gi.id;
+		m.add_item("Play " + memory_theme_name(gi) + " Memory Match, " + g_progress.levels_passed(mid) + " of 60 levels passed", "memory");
+		m.add_item("Go back", "back");
+		string c = run_menu(m);
+		if (c == "" || c == "back") return;
+		g_party_name = day_name;
+		play_game(c == "main" ? gi.id : mid);
+	}
+}
+
+void games_menu() {
+	while (true) {
+		int today = today_dn();
+		// Soonest holiday first.
+		int[] whens;
+		GameInfo@[] list;
+		Holiday@[] hols;
+		for (uint g = 0; g < 10; g++) {
+			int best = -1;
+			Holiday@ bh = null;
+			for (uint i = 0; i < g_holidays.length(); i++) {
+				if (g_holidays[i].game != g_games[g].id) continue;
+				int d = next_holiday_dn(g_holidays[i].id, today);
+				if (best < 0 || d < best) { best = d; @bh = g_holidays[i]; }
+			}
+			uint at = 0;
+			while (at < whens.length() && whens[at] <= best) at++;
+			whens.insert_at(at, best);
+			list.insert_at(at, g_games[g]);
+			hols.insert_at(at, bh);
+		}
+		menu@ m = make_menu("Holiday games. The next holiday comes first. Each has its own game and a Memory Match, with 60 levels each." + nav_hint());
+		for (uint i = 0; i < list.length(); i++) {
+			m.add_item(hols[i].name + ", " + relative_days(whens[i], today) + ": " + list[i].title + " and Memory Match", "" + i);
+		}
+		m.add_item("Every other holiday, birthday or day: Balloon Party and Memory Match", "party");
+		m.add_item("Season games", "seasons");
+		m.add_item("Go back", "back");
+		string c = run_menu(m);
+		if (c == "" || c == "back") return;
+		if (c == "seasons") seasons_menu();
+		else if (c == "party") {
+			Holiday@[] hs = holidays_on(today);
+			game_choice(game_info("party"), hs.length() > 0 ? hs[0].name : "");
+		} else {
+			int i = parse_int(c);
+			game_choice(list[i], hols[i].name);
+		}
+	}
+}
+
+void seasons_menu() {
+	string now = season_of(today_dn());
+	string[] order = {"spring", "summer", "fall", "winter"};
+	while (true) {
+		menu@ m = make_menu("Season games. It is " + season_name(now).lower() + " now." + nav_hint());
+		int focus = 0;
+		for (uint i = 0; i < order.length(); i++) {
+			GameInfo@ gi = game_info(order[i]);
+			m.add_item(gi.holiday + ": " + gi.title + " and Memory Match" + (order[i] == now ? ", the season now" : ""), order[i]);
+			if (order[i] == now) focus = i;
+		}
+		m.add_item("Go back", "back");
+		m.set_focused_item(focus, false);
+		m.focus_first_item = false;
+		string c = run_menu(m);
+		if (c == "" || c == "back") return;
+		game_choice(game_info(c), "");
+	}
+}
+
+void memory_menu() {
+	while (true) {
+		menu@ m = make_menu("Memory Match, for every holiday and season. 60 levels each." + nav_hint());
+		for (uint i = 0; i < g_games.length(); i++) {
+			string mid = "memory_" + g_games[i].id;
+			m.add_item(memory_theme_name(g_games[i]) + " Memory Match, " + g_progress.levels_passed(mid) + " of 60 passed", mid);
+		}
+		m.add_item("Go back", "back");
+		string c = run_menu(m);
+		if (c == "" || c == "back") return;
+		play_game(c);
+	}
+}
+
+// ---- Settings and help ----
+
+void settings_menu() {
+	while (true) {
+		menu@ m = make_menu("Settings." + nav_hint());
+		m.add_item("Sound volume: " + (g_volume == 0 ? "loudest" : "" + g_volume), "volume");
+		m.add_item("Clock: " + (g_clock_24 ? "24 hour" : "12 hour, AM and PM"), "clock");
+		m.add_item("All-day reminders ring at " + time_text(g_allday_minutes), "allday");
+		if (!system_is_mobile) m.add_item("Touch screen: " + touch_mode_name(g_touch_mode), "touch");
+		if (system_is_mobile) m.add_item("Speech: " + speech_mode_name(g_speech_mode), "speech");
+		m.add_item("Go back", "back");
+		string c = run_menu(m);
+		if (c == "" || c == "back") return;
+		if (c == "volume") {
+			menu@ v = make_menu("Sound volume." + nav_hint());
+			for (int i = 0; i >= -30; i -= 3) v.add_item(i == 0 ? "Loudest" : "" + i, "" + i);
+			v.set_focused_item(-g_volume / 3, false);
+			v.focus_first_item = false;
+			string vc = run_menu(v);
+			if (vc != "") g_volume = parse_int(vc);
+		} else if (c == "clock") g_clock_24 = !g_clock_24;
+		else if (c == "allday") {
+			int t = pick_time(g_allday_minutes, false);
+			if (t >= 0) g_allday_minutes = t;
+		} else if (c == "touch") g_touch_mode = (g_touch_mode + 1) % 3;
+		else if (c == "speech") set_speech_mode((g_speech_mode + 1) % 3);
+		save_settings();
+		sfx("saved");
+	}
+}
+
+void help_menu() {
+	string[] lines = {
+		APP_NAME + " " + VERSION + ": a talking calendar with reminders, a game for every holiday and season, and Memory Match for each. Every game has 60 levels.",
+		"Use the Up and Down arrows to read this help one line at a time. Escape goes back.",
+		"Sign in: each player chooses their name, with a PIN if they want one. Your reminders, settings, open levels and best scores are saved for you. Player in the main menu shows your progress, lets you sign out or switch player, and sets your PIN.",
+		"Anywhere in the menus, press S to hear the date and time.",
+		"Today tells you the date, the season, the next holiday, and today's reminders.",
+		"Calendar: Left and Right move a day, Up and Down a week, Page Up and Page Down a month, Home goes to today. Enter opens a day: add a reminder there, play that holiday's game, or go to another date.",
+		"Holidays get a sparkly sound on the calendar, and days with reminders ring a small bell.",
+		"Add a reminder: choose the words, or type your own. Then pick the day, the time or all day, how often it repeats, and whether to warn you early.",
+		"When a reminder is due, a chime plays and the reminder is spoken. Choose Got it, or snooze it for 10 minutes or an hour.",
+		"On Linux and Sona, reminders ring even when the program is closed, with a chime, a spoken message and a pop-up note. On Windows and Android, keep it open for reminders to ring.",
+		"Holiday games: Gift Catch for Christmas, Resolution Keeper for New Year's, Heart Catcher for Valentine's Day, Rainbow Road for St. Patrick's Day, Egg Hunt for Easter, Breakfast in Bed for Mother's Day, Grill Master for Father's Day, Fireworks Finale for the Fourth of July, Trick or Treat Street for Halloween, Pass the Dishes for Thanksgiving, and Balloon Party for every other holiday, birthday or day.",
+		"Season games: Puddle Jump for spring, Fishing Trip for summer, Leaf Rake for fall, and Sled Run for winter.",
+		"Memory Match: every holiday and season has its own cards. Move with the arrows, Enter turns a card over. Find all the pairs before you run out of turns.",
+		"Levels: every game has 60 levels. Level 1 is gentle, and each level is a little faster, longer or trickier. Each level says its goal before you start. Reach the goal to pass, and the next level opens.",
+		"In every game, use the arrows and Enter. S says the score. Escape pauses, and lets you stop.",
+		"On a phone: swipe to move and double tap to choose. Press Back to go back. To play the games with TalkBack on, pause TalkBack first, so swipes reach the game. Tap and hold to hear the date and time or the score.",
+		"Primary owners: Joshua Hildebrand and Carol Weeks. Made with NVGT, the NonVisual Gaming Toolkit."
+	};
+	menu@ m = make_menu("How to use " + APP_NAME + ".");
+	m.wrap = false;
+	for (uint i = 0; i < lines.length(); i++) m.add_item(lines[i], "" + i);
+	run_menu(m);
+}
+
+// The main menu for the player who is signed in. Returns true to quit,
+// false when the player signed out.
+bool main_menu() {
+	calendar c;
+	string greet = c.hour < 12 ? "Good morning" : (c.hour < 17 ? "Good afternoon" : "Good evening");
+	say(greet + ", " + g_player.name + "! " + today_text(), false);
+	wait(300);
+	while (true) {
+		menu@ m = make_menu("Main menu." + nav_hint());
+		m.intro_interrupt = false;
+		g_screen.subheading = g_player.name + ". " + today_text();
+		g_screen.heading = APP_NAME;
+		m.add_item("Today: " + date_long(today_dn()), "today");
+		m.add_item("Calendar", "calendar");
+		m.add_item("Add a reminder", "add");
+		m.add_item("Upcoming reminders", "upcoming");
+		m.add_item("Holiday games", "games");
+		m.add_item("Season games", "seasons");
+		m.add_item("Memory Match", "memory");
+		m.add_item("Holidays this year", "holidays");
+		m.add_item("Player: " + g_player.name + ". Progress, sign out, PIN", "player");
+		m.add_item("Settings", "settings");
+		m.add_item("How to use " + APP_NAME, "help");
+		m.add_item("Quit", "quit");
+		string ch = run_menu(m);
+		g_screen.subheading = "";
+		if (ch == "") {
+			menu@ q = make_menu("Quit " + APP_NAME + "?");
+			q.add_item("No, stay", "no");
+			q.add_item("Yes, quit", "yes");
+			if (run_menu(q) == "yes") return true;
+			continue;
+		}
+		if (ch == "quit") return true;
+		if (ch == "today") today_menu();
+		else if (ch == "calendar") calendar_view(today_dn());
+		else if (ch == "add") add_reminder(-1);
+		else if (ch == "upcoming") upcoming_menu();
+		else if (ch == "games") games_menu();
+		else if (ch == "seasons") seasons_menu();
+		else if (ch == "memory") memory_menu();
+		else if (ch == "holidays") holidays_menu();
+		else if (ch == "player") {
+			if (player_menu()) return false;
+		} else if (ch == "settings") settings_menu();
+		else if (ch == "help") help_menu();
+		g_screen.heading = APP_NAME;
+	}
+	return true;
+}
+
+void main() {
+	g_root = get_preferences_path("SonaGroop", "HolidaySeasonsFun");
+	if (!directory_exists(g_root)) directory_create(g_root);
+	g_folder = g_root;
+	g_book.folder = g_root;
+	g_book.heart_folder = g_root;
+	g_screen.setup(show_window(APP_NAME));
+	touch_setup();
+	g_book.heartbeat();
+	sfx("menu_open");
+	say(APP_NAME + ". " + android_start_hint(), true);
+	wait(300);
+	while (true) {
+		g_book.items.resize(0);
+		if (!sign_in()) break;
+		if (main_menu()) break;
+	}
+	g_book.stop_heartbeat();
+	say("Goodbye, and happy holidays!", true);
+	wait(1200);
+}

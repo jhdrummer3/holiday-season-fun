@@ -1,0 +1,429 @@
+// Holiday & Seasons Fun: Memory Match for every holiday and season, and the
+// four season games: Puddle Jump (spring), Fishing Trip (summer), Leaf Rake
+// (fall) and Sled Run (winter). Each has 60 levels.
+
+// ==== Memory Match ====
+
+string memory_theme_name(GameInfo@ gi) {
+	if (gi.id == "party") return "Party";
+	if (gi.id == "resolution") return "New Year's";
+	return gi.holiday;
+}
+
+string[]@ memory_items(const string&in theme) {
+	string[] l;
+	if (theme == "gifts") l = {"Gift", "Stocking", "Candy cane", "Snowman", "Reindeer", "Star", "Ornament", "Wreath", "Sleigh", "Gingerbread", "Mittens", "Bells", "Elf", "Hot cocoa"};
+	else if (theme == "resolution") l = {"Fireworks", "Party hat", "Noisemaker", "Clock", "Confetti", "Calendar", "Balloon", "Streamer", "Ball drop", "Countdown", "Toast", "Sparkler", "Midnight", "Resolution"};
+	else if (theme == "hearts") l = {"Heart", "Rose", "Card", "Chocolate", "Cupid", "Arrow", "Teddy bear", "Kiss", "Ribbon", "Candy", "Love note", "Bouquet", "Lace", "Hug"};
+	else if (theme == "rainbow") l = {"Shamrock", "Rainbow", "Pot of gold", "Leprechaun", "Gold coin", "Green hat", "Harp", "Four-leaf clover", "Bagpipes", "Fiddle", "Lucky charm", "Horseshoe", "Jig", "Celtic knot"};
+	else if (theme == "eggs") l = {"Egg", "Bunny", "Basket", "Chick", "Lily", "Jelly bean", "Carrot", "Lamb", "Tulip", "Bonnet", "Grass", "Chocolate bunny", "Butterfly", "Daisy"};
+	else if (theme == "breakfast") l = {"Flowers", "Card", "Toast", "Juice", "Necklace", "Perfume", "Teacup", "Pancakes", "Hug", "Photo", "Candle", "Garden", "Ribbon", "Breakfast tray"};
+	else if (theme == "grill") l = {"Grill", "Necktie", "Burger", "Toolbox", "Fishing rod", "Baseball", "Hammer", "Golf ball", "Coffee mug", "Wrench", "Hot dog", "Cap", "Hammock", "Card"};
+	else if (theme == "fireworks") l = {"Flag", "Firework", "Sparkler", "Parade", "Drum", "Eagle", "Star", "Hot dog", "Picnic", "Watermelon", "Trumpet", "Liberty Bell", "Banner", "Rocket"};
+	else if (theme == "trick") l = {"Pumpkin", "Ghost", "Bat", "Witch hat", "Black cat", "Candy", "Spider", "Skeleton", "Broom", "Full moon", "Mummy", "Cauldron", "Owl", "Costume"};
+	else if (theme == "dishes") l = {"Turkey", "Pie", "Corn", "Cranberries", "Potatoes", "Stuffing", "Gravy", "Pilgrim hat", "Cornucopia", "Squash", "Rolls", "Apple cider", "Autumn leaves", "Wishbone"};
+	else if (theme == "spring") l = {"Flower", "Rain", "Robin", "Butterfly", "Bee", "Puddle", "Umbrella", "Kite", "Rainbow", "Seed", "Tulip", "Frog", "Raincoat", "Sprout"};
+	else if (theme == "summer") l = {"Sun", "Beach ball", "Sandcastle", "Ice cream", "Seashell", "Wave", "Sunglasses", "Lemonade", "Fish", "Boat", "Surfboard", "Popsicle", "Firefly", "Watermelon"};
+	else if (theme == "fall") l = {"Leaf", "Acorn", "Apple", "Pumpkin", "Scarecrow", "Squirrel", "Rake", "Hay ride", "Corn maze", "Sweater", "Owl", "Mushroom", "Cider", "Goose"};
+	else if (theme == "winter") l = {"Snowflake", "Snowman", "Sled", "Mitten", "Scarf", "Icicle", "Hot cocoa", "Penguin", "Ice skates", "Fireplace", "Boots", "Polar bear", "Igloo", "Snowball"};
+	else l = {"Balloon", "Cake", "Present", "Candle", "Party hat", "Confetti", "Streamer", "Ice cream", "Cupcake", "Noisemaker", "Pinata", "Lemonade", "Music", "Party games"};
+	return l;
+}
+
+void game_memory(GameInfo@ gi) {
+	string theme = memory_theme_name(gi);
+	string[]@ names = memory_items(gi.id);
+	int pairs = lv_i(3, 14);
+	int cards = pairs * 2;
+	int cols = cards <= 12 ? 4 : 6;
+	int rows = (cards + cols - 1) / cols;
+	int limit = int(float(pairs) * lv_f(3.2, 2.0)) + 2;
+	string how = theme + " cards are face down in " + rows + " rows of " + cols + ". Use the arrows to move from card to card, and Enter to turn one over: you hear its name and its own bell note. Turn over two cards each turn. If they match, they stay up. If not, they turn back over, so remember where they were! S says how many pairs and turns, Escape pauses.";
+	if (!game_intro(theme + " Memory Match", how, "match all " + pairs + " pairs in " + limit + " turns or fewer.")) return;
+	// Shuffle the cards.
+	int[] deck;
+	int[] pick_items;
+	for (int i = 0; i < int(names.length()); i++) pick_items.insert_last(i);
+	for (int i = int(pick_items.length()) - 1; i > 0; i--) {
+		int j = random(0, i);
+		int t = pick_items[i]; pick_items[i] = pick_items[j]; pick_items[j] = t;
+	}
+	for (int p = 0; p < pairs; p++) {
+		deck.insert_last(pick_items[p]);
+		deck.insert_last(pick_items[p]);
+	}
+	for (int i = int(deck.length()) - 1; i > 0; i--) {
+		int j = random(0, i);
+		int t = deck[i]; deck[i] = deck[j]; deck[j] = t;
+	}
+	bool[] matched(cards, false);
+	int first = -1;
+	int second = -1;
+	int pos = 0;
+	int turns = 0;
+	int found = 0;
+	g_pic.reset(theme + " Memory Match", gi.color);
+	g_pic.grid_w = cols;
+	g_pic.grid_h = rows;
+	g_pic.grid_marks.resize(cols * rows);
+	say("Row 1, card 1, face down.", true);
+	while (found < pairs && turns < limit) {
+		if (!game_step()) break;
+		int a = arrow_pressed();
+		int r = pos / cols;
+		int c = pos % cols;
+		int np = pos;
+		if (a == 1 && c > 0) np = pos - 1;
+		else if (a == 3 && c < cols - 1 && pos + 1 < cards) np = pos + 1;
+		else if (a == 2 && r > 0) np = pos - cols;
+		else if (a == 4 && pos + cols < cards) np = pos + cols;
+		if (a != 0) {
+			if (np == pos) sfx("bump");
+			else {
+				pos = np;
+				sfx("menu_move", spot_pan(pos % cols, cols), 100, -6);
+				string what = (matched[pos] || pos == first) ? names[deck[pos]] + (matched[pos] ? ", matched" : ", turned up") : "face down";
+				say("Row " + (pos / cols + 1) + ", card " + (pos % cols + 1) + ", " + what + ".", true);
+			}
+		}
+		if (enter_pressed()) {
+			if (matched[pos]) say(names[deck[pos]] + " is already matched.", true);
+			else if (pos == first) say("That card is already turned up.", true);
+			else {
+				sfx("card_flip", spot_pan(pos % cols, cols));
+				sfx("card_note", spot_pan(pos % cols, cols), 60.0 + float(deck[pos]) * 9.0, -2);
+				say(names[deck[pos]], true);
+				if (first < 0) first = pos;
+				else {
+					second = pos;
+					turns++;
+					if (deck[first] == deck[second]) {
+						matched[first] = true;
+						matched[second] = true;
+						found++;
+						if (!game_wait(500)) break;
+						sfx("match");
+						say("Match! " + found + " of " + pairs + " pairs.", true);
+					} else {
+						if (!game_wait(1000)) break;
+						sfx("no_match");
+						if (limit - turns <= 3 && turns < limit) say("No match. " + (limit - turns) + " turns left.", true);
+					}
+					first = -1;
+					second = -1;
+				}
+			}
+		}
+		for (int i = 0; i < cols * rows; i++) {
+			if (i >= cards) g_pic.grid_marks[i] = 2;
+			else g_pic.grid_marks[i] = (matched[i] || i == first) ? 1 : 0;
+		}
+		g_pic.grid_x = pos % cols;
+		g_pic.grid_y = pos / cols;
+		g_pic.lines = {found + " of " + pairs + " pairs", turns + " of " + limit + " turns"};
+		g_status = found + " of " + pairs + " pairs, " + turns + " of " + limit + " turns used. You are on row " + (pos / cols + 1) + ", card " + (pos % cols + 1) + ".";
+	}
+	bool all = found == pairs;
+	level_end(theme + " Memory Match", found, "pairs matched", all, all ? "All pairs matched in " + turns + " turns!" : "Out of turns.");
+}
+
+// ==== Spring: Puddle Jump ====
+
+void game_spring(GameInfo@ gi) {
+	int count = lv_i(12, 35);
+	int approach = int(lv_f(2500, 1300));
+	int window = int(lv_f(750, 380));
+	int branch_pct = g_level >= 8 ? lv_i(15, 45) : 0;
+	string how = "A spring walk in the rain! Puddles come toward you with a dripping sound that gets louder. Press Up to jump just before you reach one. From level 8, low branches rustle toward you too: press Down to duck under those. Jump or duck too early, too late, or the wrong way, and you get soaked. Three soakings and you go home. S says the score, Escape pauses.";
+	if (!game_intro(gi.holiday + " " + gi.title, how, "get past " + count + " puddles and branches.")) return;
+	sound@ rain = sfx_loop("rain", 0, 100, -12);
+	int score = 0;
+	int soaked = 0;
+	int cleared = 0;
+	g_pic.reset(gi.title, gi.color);
+	g_pic.spots = 1;
+	for (int i = 0; i < count && soaked < 3 && !g_game_stopped; i++) {
+		bool branch = random(1, 100) <= branch_pct;
+		int app = approach - i * int(lv_f(10, 20));
+		if (app < 900) app = 900;
+		sound@ s = sfx_loop(branch ? "branch" : "puddle", 0, 100, -30);
+		g_pic.spot_labels = {branch ? "Branch" : "Puddle"};
+		g_pic.lines = {cleared + " of " + count + " cleared", "Soaked " + soaked + " of 3"};
+		g_status = cleared + " of " + count + " cleared, " + score + " points, soaked " + soaked + " of 3 times.";
+		int start = game_ms();
+		int answer = 0;
+		int when = 0;
+		while (game_ms() - start < app + 150) {
+			if (!game_step()) break;
+			float f = float(game_ms() - start) / float(app);
+			if (f > 1) f = 1;
+			s.volume = -30 + 30 * f;
+			int a = arrow_pressed();
+			if (a == 2 || a == 4) {
+				answer = a;
+				when = game_ms() - start;
+				break;
+			}
+		}
+		stop_loop(s);
+		if (g_game_stopped) break;
+		int left = app - when;
+		bool right_move = (answer == 2 && !branch) || (answer == 4 && branch);
+		if (right_move && left >= 0 && left <= window) {
+			cleared++;
+			int pts = left <= window / 3 ? 2 : 1;
+			score += pts;
+			sfx(branch ? "duck" : "jump");
+			if (pts == 2) sfx("point", 0, 120, -6);
+		} else {
+			soaked++;
+			sfx("splash");
+			if (answer == 0) say("Splash! Soaked " + soaked + " of 3.", true);
+			else if (!right_move) say((branch ? "That was a branch, duck! " : "That was a puddle, jump! ") + "Soaked " + soaked + " of 3.", true);
+			else say("Too early! Soaked " + soaked + " of 3.", true);
+			if (!game_wait(1000)) break;
+		}
+		if (!game_wait(random(300, 800))) break;
+	}
+	stop_loop(rain);
+	bool made_it = !g_game_stopped && soaked < 3;
+	if (made_it) {
+		sfx("game_win");
+		game_wait(1000);
+	}
+	level_end(gi.title, score, "points", made_it, made_it ? "You made it home, " + (soaked == 0 ? "perfectly dry!" : "a little wet.") : "You got soaked and went home.");
+}
+
+// ==== Summer: Fishing Trip ====
+
+string[] fish_names = {"sunfish", "perch", "bass", "trout", "catfish", "pike", "walleye", "salmon"};
+
+void game_summer(GameInfo@ gi) {
+	const int TOTAL = 75000;
+	int target = lv_i(3, 8);
+	int window = int(lv_f(1100, 480));
+	int max_nibbles = lv_i(1, 4);
+	string how = "A summer day at the lake. Press Enter to cast your line. Then wait. Little nibbles are just fish testing the bait: do not pull yet, or they swim off. When a fish really bites, with a big splash and the reel clicking, press Enter right away to reel it in! S says the score, Escape pauses.";
+	if (!game_intro(gi.holiday + " " + gi.title, how, "catch " + target + " fish in " + (TOTAL / 1000) + " seconds.")) return;
+	g_last_tick = -1;
+	sound@ waves = sfx_loop("waves", 0, 100, -10);
+	int caught = 0;
+	g_pic.reset(gi.title, gi.color);
+	g_pic.spots = 1;
+	while (game_ms() < TOTAL && !g_game_stopped) {
+		g_pic.spot_labels = {"Rod ready"};
+		g_pic.lines = {caught + " of " + target + " fish", seconds_left(TOTAL)};
+		g_status = caught + " of " + target + " fish, " + seconds_left(TOTAL) + ".";
+		time_ticks(TOTAL);
+		if (!game_step()) break;
+		if (!enter_pressed()) continue;
+		float pan = float(random(-60, 60));
+		sfx("cast", pan);
+		g_pic.spot_labels = {"Line in the water"};
+		if (!game_wait(900)) break;
+		int nibbles = random(0, max_nibbles);
+		bool scared = false;
+		for (int n = 0; n < nibbles && !scared; n++) {
+			int wait_ms = random(900, 2200);
+			int st = game_ms();
+			while (game_ms() - st < wait_ms) {
+				if (!game_step()) break;
+				if (enter_pressed()) { scared = true; break; }
+			}
+			if (g_game_stopped || scared) break;
+			sfx("nibble", pan);
+		}
+		if (g_game_stopped) break;
+		if (!scared) {
+			int wait_ms = random(1000, 2600);
+			int st = game_ms();
+			while (game_ms() - st < wait_ms) {
+				if (!game_step()) break;
+				if (enter_pressed()) { scared = true; break; }
+			}
+		}
+		if (g_game_stopped) break;
+		if (scared) {
+			sfx("fish_away", pan);
+			say("Too soon, the fish swam away. Cast again.", true);
+			continue;
+		}
+		sfx("bite", pan);
+		sfx("reel", pan);
+		int st = game_ms();
+		bool got = false;
+		while (game_ms() - st < window) {
+			if (!game_step()) break;
+			if (enter_pressed()) { got = true; break; }
+		}
+		if (g_game_stopped) break;
+		if (got) {
+			caught++;
+			int kind = random(0, fish_names.length() - 1);
+			int inches = random(6, 14) + kind * 2;
+			sfx("fish_caught", pan);
+			say("You caught a " + inches + " inch " + fish_names[kind] + "! Cast again.", true);
+		} else {
+			sfx("fish_away", pan);
+			say("It got away. Cast again.", true);
+		}
+	}
+	stop_loop(waves);
+	level_end(gi.title, caught, "fish", caught >= target, "");
+}
+
+// ==== Fall: Leaf Rake ====
+
+class LeafPile {
+	int spot;
+	int gone_at;
+	sound@ s;
+}
+
+void game_fall(GameInfo@ gi) {
+	int spots = g_level <= 20 ? 3 : (g_level <= 40 ? 4 : 5);
+	const int TOTAL = 60000;
+	int life = int(lv_f(4800, 2400));
+	int every = int(lv_f(2300, 1100));
+	int target = lv_i(8, 26);
+	string how = "Fall leaves land in piles across the yard, in " + spots + " spots from left to right. Each pile rustles where it is. Move with the Left and Right arrows, and press Enter to rake the pile where you stand into your bag. Be quick: the wind blows piles away! S says the score, Escape pauses.";
+	if (!game_intro(gi.holiday + " " + gi.title, how, "rake " + target + " leaf piles in 60 seconds, with " + spots + " spots.")) return;
+	g_last_tick = -1;
+	int you = spots / 2;
+	int raked = 0;
+	int next_pile = 700;
+	LeafPile@[] piles;
+	g_pic.reset(gi.title, gi.color);
+	g_pic.spots = spots;
+	while (game_ms() < TOTAL) {
+		if (!game_step()) break;
+		int now = game_ms();
+		int a = arrow_pressed();
+		if (a == 1 && you > 0) { you--; sfx("grass_step", spot_pan(you, spots)); }
+		else if (a == 3 && you < spots - 1) { you++; sfx("grass_step", spot_pan(you, spots)); }
+		else if (a == 1 || a == 3) sfx("bump", spot_pan(you, spots));
+		if (now >= next_pile && now < TOTAL - 1000) {
+			int spot = random(0, spots - 1);
+			bool taken = false;
+			for (uint i = 0; i < piles.length(); i++) if (piles[i].spot == spot) taken = true;
+			if (!taken) {
+				LeafPile p;
+				p.spot = spot;
+				p.gone_at = now + life;
+				@p.s = sfx_loop("leaves", spot_pan(spot, spots), float(random(90, 110)), -4);
+				piles.insert_last(p);
+			}
+			next_pile = now + every + random(-200, 300);
+		}
+		if (enter_pressed()) {
+			bool hit = false;
+			for (uint i = 0; i < piles.length(); i++) {
+				if (piles[i].spot == you) {
+					stop_loop(piles[i].s);
+					piles.remove_at(i);
+					raked++;
+					hit = true;
+					sfx("rake", spot_pan(you, spots));
+					break;
+				}
+			}
+			if (!hit) sfx("rake", spot_pan(you, spots), 70, -10);
+		}
+		for (int i = int(piles.length()) - 1; i >= 0; i--) {
+			if (now >= piles[i].gone_at) {
+				sfx("wind", spot_pan(piles[i].spot, spots), 100, -4);
+				stop_loop(piles[i].s);
+				piles.remove_at(i);
+			}
+		}
+		g_pic.player_spot = you;
+		g_pic.spot_labels.resize(spots);
+		for (int k = 0; k < spots; k++) g_pic.spot_labels[k] = "";
+		for (uint i = 0; i < piles.length(); i++) g_pic.spot_labels[piles[i].spot] = "Leaves";
+		g_pic.lines = {raked + " of " + target + " piles", seconds_left(TOTAL)};
+		g_status = raked + " of " + target + " piles raked, " + seconds_left(TOTAL) + ".";
+		time_ticks(TOTAL);
+	}
+	level_end(gi.title, raked, "leaf piles", raked >= target, "");
+}
+
+// ==== Winter: Sled Run ====
+
+void game_winter(GameInfo@ gi) {
+	int count = lv_i(15, 40);
+	int approach = int(lv_f(2400, 1200));
+	int flag_pct = 30;
+	string how = "Sled down a snowy hill! You can be in the left, middle or right lane: move with the Left and Right arrows. Trees whoosh toward you in one lane, louder as they get close: be in another lane when they reach you. Bells ring from flags: be in that lane to grab them for 3 points. Each tree you pass is 1 point. Three crashes and the run is over. S says the score, Escape pauses.";
+	if (!game_intro(gi.holiday + " " + gi.title, how, "reach the bottom of the hill: " + count + " trees and flags.")) return;
+	sound@ sled = sfx_loop("sled", 0, 100, -10);
+	int you = 1;
+	int score = 0;
+	int crashes = 0;
+	g_pic.reset(gi.title, gi.color);
+	g_pic.spots = 3;
+	for (int i = 0; i < count && crashes < 3 && !g_game_stopped; i++) {
+		bool flag = random(1, 100) <= flag_pct;
+		int lane = random(0, 2);
+		int app = approach - i * int(lv_f(8, 15));
+		if (app < 900) app = 900;
+		sound@ s = sfx_loop(flag ? "flag" : "tree", spot_pan(lane, 3), 100, -30);
+		int start = game_ms();
+		while (game_ms() - start < app) {
+			if (!game_step()) break;
+			float f = float(game_ms() - start) / float(app);
+			s.volume = -30 + 30 * f;
+			int a = arrow_pressed();
+			if (a == 1 && you > 0) { you--; sfx("swoosh", spot_pan(you, 3)); }
+			else if (a == 3 && you < 2) { you++; sfx("swoosh", spot_pan(you, 3)); }
+			else if (a == 1 || a == 3) sfx("bump", spot_pan(you, 3));
+			sled.pan = spot_pan(you, 3) * 0.5;
+			g_pic.player_spot = you;
+			g_pic.spot_labels = {"", "", ""};
+			g_pic.spot_labels[lane] = flag ? "Flag" : "Tree";
+			g_pic.lines = {score + " points", "Crashes " + crashes + " of 3, " + (count - i) + " to go"};
+			g_status = score + " points, " + crashes + " crashes, " + (count - i) + " trees and flags to go.";
+		}
+		stop_loop(s);
+		if (g_game_stopped) break;
+		if (flag) {
+			if (lane == you) {
+				score += 3;
+				sfx("point", spot_pan(lane, 3), 130);
+			}
+		} else if (lane == you) {
+			crashes++;
+			sfx("crash", spot_pan(lane, 3));
+			say("Crash! " + crashes + " of 3.", true);
+			if (!game_wait(900)) break;
+		} else {
+			score++;
+			sfx("tree", spot_pan(lane, 3), 140, -8);
+		}
+		if (!game_wait(random(200, 600))) break;
+	}
+	stop_loop(sled);
+	bool made_it = !g_game_stopped && crashes < 3;
+	if (made_it) {
+		sfx("crowd_cheer");
+		game_wait(1200);
+	}
+	level_end(gi.title, score, "points", made_it, made_it ? "You made it to the bottom of the hill!" : "The run is over.");
+}
+
+// Which season a day is in (northern half of the world).
+string season_of(int dn) {
+	int m = dn_month(dn);
+	int d = dn_day(dn);
+	int md = m * 100 + d;
+	if (md >= 320 && md < 621) return "spring";
+	if (md >= 621 && md < 922) return "summer";
+	if (md >= 922 && md < 1221) return "fall";
+	return "winter";
+}
+
+string season_name(const string&in id) {
+	if (id == "spring") return "Spring";
+	if (id == "summer") return "Summer";
+	if (id == "fall") return "Fall";
+	return "Winter";
+}

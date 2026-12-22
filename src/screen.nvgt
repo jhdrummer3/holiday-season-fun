@@ -1,0 +1,346 @@
+// Holiday & Seasons Fun pictures, mouse and computer touch screens.
+// Everything is spoken too; the pictures are for people who can see.
+// Menus can be clicked or tapped, and the calendar shows a month.
+
+bool g_click_ready = false;
+float g_click_x = 0;
+float g_click_y = 0;
+float g_wheel = 0;
+uint64 g_last_touch_ms = 0;
+dictionary g_finger_start;
+
+void screen_mouse_down(int button, int clicks) {
+	if (button != 1) return;
+	// A touch screen can send its own mouse click for each tap: ignore it.
+	if (g_last_touch_ms > 0 && ticks() - g_last_touch_ms < 400) return;
+	g_click_ready = true;
+	g_click_x = MOUSE_ABSOLUTE_X;
+	g_click_y = MOUSE_ABSOLUTE_Y;
+}
+
+void screen_mouse_wheel(float x, float y) {
+	g_wheel += y;
+}
+
+void screen_finger_down(uint64 device, const touch_finger& finger) {
+	if (g_touch_mode != TOUCH_MODE_TAP) return;
+	g_last_touch_ms = ticks();
+	g_finger_start.set("" + finger.id, "" + (finger.x * float(g_screen.width)) + "," + (finger.y * float(g_screen.height)) + "," + ticks());
+}
+
+void screen_finger_up(uint64 device, const touch_finger& finger) {
+	if (g_touch_mode != TOUCH_MODE_TAP) return;
+	g_last_touch_ms = ticks();
+	string key = "" + finger.id;
+	string v;
+	if (!g_finger_start.get(key, v)) return;
+	g_finger_start.delete(key);
+	string[]@ f = v.split(",");
+	float sx = parse_float(f[0]);
+	float sy = parse_float(f[1]);
+	uint64 t0 = parse_int(f[2]);
+	float ex = finger.x * float(g_screen.width);
+	float ey = finger.y * float(g_screen.height);
+	if ((ex - sx) * (ex - sx) + (ey - sy) * (ey - sy) < 900.0 && ticks() - t0 < 700) {
+		g_click_ready = true;
+		g_click_x = sx;
+		g_click_y = sy;
+	}
+}
+
+// What a game wants drawn: a title, a few lines, and either a row of spots
+// (left, middle, right...) or a grid.
+class GamePicture {
+	bool active = false;
+	string title;
+	string[] lines;
+	int spots = 0;          // number of spots in a row
+	int player_spot = -1;   // where you are
+	string[] spot_labels;   // something in each spot, or ""
+	int grid_w = 0;
+	int grid_h = 0;
+	int grid_x = -1;
+	int grid_y = -1;
+	int[] grid_marks;       // 0 nothing, 1 found, 2 dug
+	uint color = 0xC0392B;
+
+	void reset(const string&in t, uint c) {
+		active = true;
+		title = t;
+		color = c;
+		lines.resize(0);
+		spots = 0;
+		player_spot = -1;
+		spot_labels.resize(0);
+		grid_w = 0;
+		grid_h = 0;
+		grid_marks.resize(0);
+	}
+}
+
+GamePicture g_pic;
+
+class Screen {
+	game_window@ win;
+	text_font@ font_small;
+	text_font@ font_normal;
+	text_font@ font_big;
+	int width = 960;
+	int height = 720;
+	bool ready = false;
+	timer settle;
+	// For the calendar picture.
+	int cal_dn = -1;
+	string heading = "Holiday & Seasons Fun";
+	string subheading = "";
+
+	void setup(game_window@ w) {
+		@win = w;
+		if (@win == null) return;
+		@font_small = text_font("fonts/DejaVuSans.ttf", 16);
+		@font_normal = text_font("fonts/DejaVuSans.ttf", 22);
+		@font_big = text_font("fonts/DejaVuSans-Bold.ttf", 34);
+		if (@font_normal != null) @win.font = font_normal;
+		if (!system_is_mobile) {
+			win.set_resizable(true);
+			win.set_minimum_size(640, 520);
+			win.set_size(960, 720);
+			on_mouse_button_down += screen_mouse_down;
+			on_mouse_wheel += screen_mouse_wheel;
+			sdl_set_hint("SDL_TOUCH_MOUSE_EVENTS", "0");
+			on_touch_finger_down += screen_finger_down;
+			on_touch_finger_up += screen_finger_up;
+			on_touch_finger_cancel += screen_finger_up;
+		}
+		settle.restart();
+		ready = true;
+	}
+
+	void read_size() {
+		int w = 0;
+		int h = 0;
+		win.get_size(w, h);
+		if (w > 0) width = w;
+		if (h > 0) height = h;
+	}
+
+	bool take_click(float &out x, float &out y) {
+		x = g_click_x;
+		y = g_click_y;
+		if (!g_click_ready) return false;
+		g_click_ready = false;
+		return settle.elapsed > 300;
+	}
+
+	void text(const string&in t, float x, float y, uint c, text_font@ f = null) {
+		if (@font_normal == null) return;
+		if (@f != null) @win.font = f;
+		win.draw_text(t, x, y, (c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF);
+		if (@f != null) @win.font = font_normal;
+	}
+
+	int text_width(const string&in t, text_font@ f) {
+		if (@f == null) return int(t.length()) * 11;
+		int w = 0;
+		int h = 0;
+		f.get_string_size(t, w, h);
+		return w;
+	}
+
+	void centered(const string&in t, float y, uint c, text_font@ f) {
+		text(t, (float(width) - float(text_width(t, f))) / 2.0, y, c, f);
+	}
+
+	void rect(float x, float y, float w, float h, uint c, bool filled = true) {
+		win.draw_rect(x, y, w, h, (c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF, filled);
+	}
+
+	void top_bar() {
+		rect(0, 0, float(width), 70, 0x7A1F2B);
+		rect(0, 66, float(width), 4, 0x2E7D32);
+		text(heading, 20, 14, 0xFFF3C4, font_big);
+		calendar c;
+		string clock = time_text(c.hour * 60 + c.minute);
+		text(clock, float(width) - float(text_width(clock, font_normal)) - 20, 22, 0xFFFFFF);
+	}
+
+	// Long lines are cut into lines that fit.
+	string[]@ wrap(const string&in t, float w, text_font@ f) {
+		string[] lines_out;
+		string[]@ words = t.split(" ");
+		string line = "";
+		for (uint i = 0; i < words.length(); i++) {
+			string test = line.empty() ? words[i] : line + " " + words[i];
+			if (float(text_width(test, f)) > w && !line.empty()) {
+				lines_out.insert_last(line);
+				line = words[i];
+			} else line = test;
+		}
+		if (!line.empty()) lines_out.insert_last(line);
+		return lines_out;
+	}
+
+	// Draws a menu; returns the index of a clicked or tapped item, or -1.
+	int draw_menu(menu@ m) {
+		if (!ready) return -1;
+		read_size();
+		win.clear(28, 22, 34);
+		top_bar();
+		float y = 84;
+		if (!subheading.empty()) {
+			string[]@ ls = wrap(subheading, float(width) - 40, font_normal);
+			for (uint i = 0; i < ls.length() && i < 4; i++) {
+				text(ls[i], 20, y, 0xFFE082);
+				y += 30;
+			}
+			y += 8;
+		}
+		if (cal_dn >= 0) y = draw_month(cal_dn, y, 0.42);
+		int n = m.item_count;
+		int focus = m.focused_item;
+		float row = 44;
+		int fit = int((float(height) - y - 10) / row);
+		if (fit < 1) fit = 1;
+		int first = 0;
+		if (focus >= fit) first = focus - fit + 1;
+		int clicked = -1;
+		float cx, cy;
+		bool click = take_click(cx, cy);
+		if (g_wheel != 0 && n > 0) {
+			int to = focus - int(g_wheel);
+			g_wheel = 0;
+			if (to < 0) to = 0;
+			if (to >= n) to = n - 1;
+			if (to != focus) m.set_focused_item(to, true);
+		}
+		for (int i = first; i < n && i < first + fit; i++) {
+			float ry = y + float(i - first) * row;
+			bool f = (i == focus);
+			rect(14, ry, float(width) - 28, row - 6, f ? 0xC62828 : 0x3A2F47);
+			if (f) rect(14, ry, 8, row - 6, 0xFFD54F);
+			text(m.get_item_text(i), 32, ry + 6, f ? 0xFFFFFF : 0xE0E0E0);
+			if (click && cx >= 14 && cx <= float(width) - 14 && cy >= ry && cy <= ry + row - 6) clicked = i;
+		}
+		if (first + fit < n) text("More below", float(width) - 140, float(height) - 26, 0xBBBBBB, font_small);
+		win.present();
+		return clicked;
+	}
+
+	// The typing field.
+	void draw_entry(const string&in prompt, const string&in shown) {
+		if (!ready) return;
+		read_size();
+		win.clear(28, 22, 34);
+		top_bar();
+		text(prompt, 20, 90, 0xFFE082);
+		rect(20, 130, float(width) - 40, 56, 0xFFFFFF);
+		text(shown + "_", 32, 142, 0x222222, font_normal);
+		text("Enter when done. Escape cancels. Backspace deletes.", 20, 200, 0xBBBBBB, font_small);
+		win.present();
+	}
+
+	// A month picture with the day picked shown in red. Returns the y below it.
+	float draw_month(int dn, float top, float share) {
+		int y, m, d;
+		civil_from_days(dn, y, m, d);
+		float area_h = float(height) * share;
+		string title = month_names[m - 1] + " " + y;
+		text(title, 20, top, 0xFFFFFF, font_normal);
+		float gy = top + 34;
+		float cw = (float(width) - 40) / 7.0;
+		for (int w = 0; w < 7; w++) text(weekday_names[w].substr(0, 3), 20 + float(w) * cw + 6, gy, 0xB0BEC5, font_small);
+		gy += 24;
+		int first = day_number(y, m, 1);
+		int lead = weekday_of(first);
+		int days = days_in_month(y, m);
+		int rows = (lead + days + 6) / 7;
+		float ch = (area_h - 58) / float(rows);
+		if (ch < 22) ch = 22;
+		int today = today_dn();
+		for (int i = 0; i < days; i++) {
+			int cell = lead + i;
+			float x = 20 + float(cell % 7) * cw;
+			float yy = gy + float(cell / 7) * ch;
+			int cdn = first + i;
+			uint bg = 0x37474F;
+			if (holidays_on(cdn).length() > 0) bg = 0x2E7D32;
+			if (cdn == dn) bg = 0xC62828;
+			rect(x + 2, yy + 2, cw - 4, ch - 4, bg);
+			if (cdn == today) rect(x + 2, yy + 2, cw - 4, ch - 4, 0xFFD54F, false);
+			text("" + (i + 1), x + 8, yy + 4, 0xFFFFFF, font_small);
+			if (g_book.on_day(cdn).length() > 0) win.draw_circle(x + cw - 14, yy + 14, 5, 255, 213, 79, true);
+		}
+		return gy + float(rows) * ch + 10;
+	}
+
+	// The calendar screen: the month, and what is on the day picked.
+	void draw_calendar(int dn, const string&in info) {
+		if (!ready) return;
+		read_size();
+		win.clear(28, 22, 34);
+		heading = "Calendar";
+		top_bar();
+		float y = draw_month(dn, 84, 0.6);
+		string[]@ ls = wrap(info, float(width) - 40, font_normal);
+		for (uint i = 0; i < ls.length() && y < float(height) - 30; i++) {
+			text(ls[i], 20, y, 0xFFE082);
+			y += 28;
+		}
+		win.present();
+	}
+
+	// A game screen, from g_pic.
+	void draw_game() {
+		if (!ready) return;
+		read_size();
+		win.clear(20, 24, 40);
+		heading = g_pic.title;
+		top_bar();
+		float y = 84;
+		for (uint i = 0; i < g_pic.lines.length(); i++) {
+			text(g_pic.lines[i], 20, y, i == 0 ? 0xFFFFFF : 0xFFE082, i == 0 ? font_big : font_normal);
+			y += (i == 0) ? 46 : 32;
+		}
+		uint c = g_pic.color;
+		if (g_pic.spots > 0) {
+			float sw = (float(width) - 40) / float(g_pic.spots);
+			float sy = y + 30;
+			float sh = float(height) - sy - 30;
+			for (int i = 0; i < g_pic.spots; i++) {
+				float x = 20 + float(i) * sw;
+				rect(x + 6, sy, sw - 12, sh, 0x2B3050);
+				if (i < int(g_pic.spot_labels.length()) && !g_pic.spot_labels[i].empty()) {
+					string l = g_pic.spot_labels[i];
+					bool bad = l == "Coal" || l == "Broken" || l == "Spooky house" || l == "Ghost!" || l == "Tree" || l == "Branch" || l == "Puddle";
+					rect(x + sw / 2 - 40, sy + 20, 80, 80, bad ? 0x455A64 : c);
+					text(l, x + (sw - float(text_width(l, font_normal))) / 2, sy + 110, 0xFFFFFF);
+				}
+				if (i == g_pic.player_spot) {
+					rect(x + sw / 2 - 55, sy + sh - 90, 110, 70, 0xFFD54F);
+					text("You", x + (sw - float(text_width("You", font_normal))) / 2, sy + sh - 70, 0x222222);
+				}
+			}
+		} else if (g_pic.grid_w > 0) {
+			float sy = y + 20;
+			float size = (float(height) - sy - 20) / float(g_pic.grid_h);
+			float size2 = (float(width) - 40) / float(g_pic.grid_w);
+			if (size2 < size) size = size2;
+			float gx = (float(width) - size * float(g_pic.grid_w)) / 2;
+			for (int yy = 0; yy < g_pic.grid_h; yy++) {
+				for (int xx = 0; xx < g_pic.grid_w; xx++) {
+					uint bg = 0x388E3C;
+					int k = yy * g_pic.grid_w + xx;
+					if (k < int(g_pic.grid_marks.length())) {
+						if (g_pic.grid_marks[k] == 1) bg = 0xF48FB1;
+						else if (g_pic.grid_marks[k] == 2) bg = 0x6D4C41;
+					}
+					if (xx == g_pic.grid_x && yy == g_pic.grid_y) bg = 0xFFD54F;
+					rect(gx + float(xx) * size + 1, sy + float(yy) * size + 1, size - 2, size - 2, bg);
+				}
+			}
+		}
+		win.present();
+	}
+}
+
+Screen g_screen;

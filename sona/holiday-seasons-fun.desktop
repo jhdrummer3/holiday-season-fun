@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Holiday & Seasons Fun
+GenericName=Talking Calendar and Holiday Games
+Comment=A talking calendar with reminders, and a game for every holiday
+Exec=holiday-seasons-fun
+Icon=x-office-calendar
+Terminal=false
+Categories=Game;Office;Calendar;
+Keywords=calendar;reminders;holidays;christmas;easter;halloween;audio game;accessible;

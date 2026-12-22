@@ -1,0 +1,407 @@
+// Holiday & Seasons Fun: players. Each player signs in with a name, and a
+// PIN if they want one. Each player has their own reminders, settings,
+// unlocked levels and best scores, kept in players/<name>/.
+
+class Player {
+	string name;
+	string pin_hash;   // "" when there is no PIN
+	string folder() {
+		return g_root + "/players/" + safe_name(name);
+	}
+}
+
+string g_root;          // the app folder
+Player@[] g_players;
+Player@ g_player = null;
+
+string safe_name(const string&in n) {
+	string out_name = "";
+	for (uint i = 0; i < n.length(); i++) {
+		string c = n.substr(i, 1);
+		if ((c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || (c >= "0" && c <= "9") || c == "-" || c == "_") out_name += c;
+		else if (c == " ") out_name += "_";
+	}
+	if (out_name.empty()) out_name = "player";
+	return out_name;
+}
+
+string pin_hash(const string&in name, const string&in pin) {
+	return string_hash_sha256("holiday-seasons-fun:" + name.lower() + ":" + pin);
+}
+
+string players_path() { return g_root + "/players.txt"; }
+
+void load_players() {
+	g_players.resize(0);
+	if (!file_exists(players_path())) return;
+	string[]@ lines = file_get_contents(players_path()).split("\n");
+	for (uint i = 0; i < lines.length(); i++) {
+		if (lines[i].trim_whitespace().empty() || lines[i].substr(0, 1) == "#") continue;
+		string[]@ f = lines[i].split("\t");
+		Player p;
+		p.name = f[0].trim_whitespace();
+		if (p.name.empty()) continue;
+		if (f.length() > 1) p.pin_hash = f[1].trim_whitespace();
+		g_players.insert_last(p);
+	}
+}
+
+void save_players() {
+	string s = "# Holiday & Seasons Fun players: name, PIN check (tab separated)\n";
+	for (uint i = 0; i < g_players.length(); i++) s += g_players[i].name + "\t" + g_players[i].pin_hash + "\n";
+	file_put_contents(players_path(), s);
+}
+
+string last_player_path() { return g_root + "/last-player.txt"; }
+
+Player@ find_player(const string&in name) {
+	for (uint i = 0; i < g_players.length(); i++) {
+		if (g_players[i].name.lower() == name.lower() || safe_name(g_players[i].name).lower() == safe_name(name).lower()) return g_players[i];
+	}
+	return null;
+}
+
+// Sets everything up for this player.
+void use_player(Player@ p) {
+	@g_player = p;
+	g_folder = p.folder();
+	if (!directory_exists(g_root + "/players")) directory_create(g_root + "/players");
+	if (!directory_exists(g_folder)) directory_create(g_folder);
+	g_book.folder = g_folder;
+	g_book.load();
+	load_settings();
+	sound_master_volume = float(g_volume);
+	file_put_contents(last_player_path(), p.name);
+	g_progress.load();
+}
+
+// A simple typing field. Letters are spoken as you type (stars for a
+// secret), Backspace deletes, Up or F2 reads it back, Enter is done, Escape
+// cancels and gives "". Needs a keyboard.
+string ask_text(const string&in prompt, const string&in current = "", bool secret = false) {
+	string text = current;
+	clear_keys();
+	get_characters();
+	say(prompt + (text.empty() ? "" : " It says: " + (secret ? "hidden" : text) + ".") + " Type, then press Enter. Escape cancels.", true);
+	while (true) {
+		wait(5);
+		touch_release_simulated_keys();
+		string ch = get_characters();
+		if (!ch.empty()) {
+			text += ch;
+			say(secret ? "star" : (ch == " " ? "space" : ch), true);
+		}
+		if (key_repeating(KEY_BACK)) {
+			if (text.length() > 0) {
+				string gone = text.substr(text.length() - 1);
+				text = text.substr(0, text.length() - 1);
+				say((secret ? "star" : (gone == " " ? "space" : gone)) + " deleted", true);
+			} else say("Empty", true);
+		}
+		if (key_pressed(KEY_UP) || key_pressed(KEY_DOWN) || key_pressed(KEY_F2)) say(text.empty() ? "Empty" : (secret ? text.length() + " characters" : text), true);
+		if (key_pressed(KEY_RETURN) || key_pressed(KEY_NUMPAD_ENTER)) {
+			clear_keys();
+			return text.trim_whitespace();
+		}
+		if (key_pressed(KEY_ESCAPE) || key_pressed(KEY_AC_BACK)) {
+			say("Cancelled.", true);
+			clear_keys();
+			return "";
+		}
+		string shown = text;
+		if (secret) {
+			shown = "";
+			for (uint i = 0; i < text.length(); i++) shown += "*";
+		}
+		g_screen.draw_entry(prompt, shown);
+	}
+	return "";
+}
+
+// Makes a new player. Returns null if you went back.
+Player@ new_player() {
+	string name = "";
+	if (system_is_mobile) {
+		menu@ nm = make_menu("Which name? To use your own name, sign in once on a computer with a keyboard, or use a keyboard with your phone." + nav_hint());
+		for (int i = 1; i <= 6; i++) {
+			string cand = "Player " + i;
+			if (@find_player(cand) == null) nm.add_item(cand, cand);
+		}
+		nm.add_item("Type a name with a keyboard", "type");
+		string c = run_menu(nm);
+		if (c == "") return null;
+		name = c == "type" ? ask_text("Your name:") : c;
+	} else name = ask_text("Type your name.");
+	if (name.empty()) return null;
+	if (name.length() > 30) name = name.substr(0, 30);
+	if (@find_player(name) != null) {
+		say("There is already a player called " + name + ". Choose them from the list to sign in.", true);
+		wait(1500);
+		return null;
+	}
+	Player p;
+	p.name = name;
+	menu@ m = make_menu("Hi " + name + "! Do you want a PIN, so only you can sign in as " + name + "?" + nav_hint());
+	m.add_item("No PIN", "no");
+	m.add_item("Yes, set a PIN", "yes");
+	if (run_menu(m) == "yes") {
+		string pin = ask_text("Type a PIN of 4 or more numbers or letters.", "", true);
+		if (pin.length() >= 4) {
+			string again = ask_text("Type the same PIN again.", "", true);
+			if (again == pin) p.pin_hash = pin_hash(name, pin);
+			else say("The PINs were not the same, so there is no PIN for now. You can add one in Player.", true);
+		} else if (!pin.empty()) say("That PIN is too short, so there is no PIN for now. You can add one in Player.", true);
+	}
+	// The first player gets reminders and scores saved before sign in came.
+	bool first = g_players.length() == 0;
+	g_players.insert_last(p);
+	save_players();
+	if (!directory_exists(g_root + "/players")) directory_create(g_root + "/players");
+	if (!directory_exists(p.folder())) directory_create(p.folder());
+	if (first) {
+		string[] old = {"reminders.txt", "settings.cfg", "scores.txt"};
+		for (uint i = 0; i < old.length(); i++) {
+			if (file_exists(g_root + "/" + old[i]) && !file_exists(p.folder() + "/" + old[i])) file_move(g_root + "/" + old[i], p.folder() + "/" + old[i]);
+		}
+	}
+	sfx("saved");
+	return p;
+}
+
+bool check_pin(Player@ p) {
+	if (p.pin_hash.empty()) return true;
+	for (int tries = 0; tries < 3; tries++) {
+		string pin = ask_text("PIN for " + p.name + ".", "", true);
+		if (pin.empty()) return false;
+		if (pin_hash(p.name, pin) == p.pin_hash) return true;
+		sfx("wrong");
+		say("That PIN is not right.", true);
+		wait(900);
+	}
+	return false;
+}
+
+// The sign in screen. Returns false to quit.
+bool sign_in() {
+	load_players();
+	while (true) {
+		if (g_players.length() == 0) {
+			say("Welcome to Holiday & Seasons Fun! First, let's make your player, so your reminders and your game progress are saved for you.", true);
+			wait(500);
+			menu@ w = make_menu("Welcome! Make your player to begin." + nav_hint());
+			w.add_item("Make my player", "new");
+			w.add_item("Quit", "quit");
+			if (run_menu(w) != "new") return false;
+			Player@ p = new_player();
+			if (@p == null) continue;
+			use_player(p);
+			sfx("sign_in");
+			say("Signed in as " + p.name + ".", true);
+			return true;
+		}
+		string last = file_exists(last_player_path()) ? file_get_contents(last_player_path()).trim_whitespace() : "";
+		menu@ m = make_menu("Who is playing? Choose your name to sign in." + nav_hint());
+		int focus = 0;
+		for (uint i = 0; i < g_players.length(); i++) {
+			m.add_item(g_players[i].name + (g_players[i].pin_hash.empty() ? "" : ", has a PIN"), "" + i);
+			if (g_players[i].name == last) focus = i;
+		}
+		m.add_item("New player", "new");
+		m.add_item("Quit", "quit");
+		m.set_focused_item(focus, false);
+		m.focus_first_item = false;
+		string c = run_menu(m);
+		if (c == "" || c == "quit") return false;
+		Player@ p = null;
+		if (c == "new") @p = new_player();
+		else {
+			@p = g_players[parse_int(c)];
+			if (!check_pin(p)) continue;
+		}
+		if (@p == null) continue;
+		use_player(p);
+		sfx("sign_in");
+		say("Signed in as " + p.name + ".", true);
+		wait(300);
+		return true;
+	}
+	return false;
+}
+
+// Player menu: sign out, PIN, remove. Returns true when signed out.
+bool player_menu() {
+	while (true) {
+		menu@ m = make_menu("Player: " + g_player.name + ". " + g_progress.summary() + nav_hint());
+		m.add_item("My progress: " + g_progress.summary(), "progress");
+		m.add_item("Sign out, or switch player", "out");
+		m.add_item(g_player.pin_hash.empty() ? "Add a PIN" : "Change or remove my PIN", "pin");
+		m.add_item("Remove this player", "remove");
+		m.add_item("Go back", "back");
+		string c = run_menu(m);
+		if (c == "" || c == "back") return false;
+		if (c == "progress") {
+			progress_menu();
+		} else if (c == "out") {
+			g_book.save();
+			say("Signed out. Goodbye, " + g_player.name + ".", true);
+			@g_player = null;
+			wait(600);
+			return true;
+		} else if (c == "pin") {
+			if (!g_player.pin_hash.empty() && !check_pin(g_player)) continue;
+			if (!g_player.pin_hash.empty()) {
+				menu@ pm = make_menu("Your PIN." + nav_hint());
+				pm.add_item("Change my PIN", "change");
+				pm.add_item("Remove my PIN", "remove");
+				pm.add_item("Go back", "back");
+				string pc = run_menu(pm);
+				if (pc == "remove") {
+					g_player.pin_hash = "";
+					save_players();
+					sfx("saved");
+					say("Your PIN is removed.", true);
+					continue;
+				}
+				if (pc != "change") continue;
+			}
+			string pin = ask_text("Type a new PIN of 4 or more numbers or letters.", "", true);
+			if (pin.empty()) continue;
+			if (pin.length() < 4) {
+				say("That PIN is too short. Nothing changed.", true);
+				continue;
+			}
+			if (ask_text("Type the same PIN again.", "", true) != pin) {
+				say("The PINs were not the same. Nothing changed.", true);
+				continue;
+			}
+			g_player.pin_hash = pin_hash(g_player.name, pin);
+			save_players();
+			sfx("saved");
+			say("PIN saved.", true);
+		} else if (c == "remove") {
+			if (!check_pin(g_player)) continue;
+			menu@ y = make_menu("Remove " + g_player.name + "? Their reminders and progress are kept in their folder, but they leave the list.");
+			y.add_item("No, keep me", "no");
+			y.add_item("Yes, remove " + g_player.name, "yes");
+			if (run_menu(y) != "yes") continue;
+			for (uint i = 0; i < g_players.length(); i++) {
+				if (g_players[i] is g_player) {
+					g_players.remove_at(i);
+					break;
+				}
+			}
+			save_players();
+			sfx("deleted");
+			@g_player = null;
+			return true;
+		}
+	}
+	return false;
+}
+
+// ---- Progress: unlocked levels and best scores, per game ----
+
+const int LEVELS = 60;
+
+class Progress {
+	dictionary data;
+
+	string path() { return g_folder + "/progress.txt"; }
+
+	void load() {
+		data.delete_all();
+		if (!file_exists(path())) return;
+		string[]@ lines = file_get_contents(path()).split("\n");
+		for (uint i = 0; i < lines.length(); i++) {
+			int eq = lines[i].find("=");
+			if (eq <= 0) continue;
+			data.set(lines[i].substr(0, eq), parse_int(lines[i].substr(eq + 1)));
+		}
+	}
+
+	void save() {
+		string[]@ keys = data.get_keys();
+		keys.sort_ascending();
+		string s = "";
+		for (uint i = 0; i < keys.length(); i++) {
+			int v = 0;
+			data.get(keys[i], v);
+			s += keys[i] + "=" + v + "\n";
+		}
+		file_put_contents(path() + ".new", s);
+		if (file_exists(path())) file_delete(path());
+		file_move(path() + ".new", path());
+	}
+
+	int get(const string&in key) {
+		// NVGT's dictionary can fill v with another value when the key is
+		// missing, so look first.
+		if (!data.exists(key)) return 0;
+		int v = 0;
+		data.get(key, v);
+		return v;
+	}
+
+	// The highest level you can play (level 1 is always open).
+	int unlocked(const string&in game) {
+		int u = get("unlocked." + game);
+		if (u < 1) u = 1;
+		if (u > LEVELS) u = LEVELS;
+		return u;
+	}
+
+	bool passed(const string&in game, int level) { return get("passed." + game + "." + level) > 0; }
+	int best(const string&in game, int level) { return get("best." + game + "." + level); }
+	int best_any(const string&in game) {
+		int b = 0;
+		for (int l = 1; l <= LEVELS; l++) if (best(game, l) > b) b = best(game, l);
+		return b;
+	}
+
+	int levels_passed(const string&in game) {
+		int n = 0;
+		for (int l = 1; l <= LEVELS; l++) if (passed(game, l)) n++;
+		return n;
+	}
+
+	// Saves a finished level. Returns true for a new best score.
+	bool record(const string&in game, int level, int score, bool did_pass) {
+		bool new_best = score > best(game, level);
+		if (new_best) data.set("best." + game + "." + level, score);
+		if (did_pass) {
+			data.set("passed." + game + "." + level, 1);
+			if (level + 1 > unlocked(game) && level < LEVELS) data.set("unlocked." + game, level + 1);
+		}
+		data.set("played." + game, get("played." + game) + 1);
+		save();
+		return new_best;
+	}
+
+	int total_passed() {
+		int n = 0;
+		string[]@ keys = data.get_keys();
+		for (uint i = 0; i < keys.length(); i++) if (keys[i].substr(0, 7) == "passed.") n++;
+		return n;
+	}
+
+	string summary() {
+		int n = total_passed();
+		return n == 1 ? "1 level passed in all." : n + " levels passed in all.";
+	}
+}
+
+Progress g_progress;
+
+void progress_menu() {
+	menu@ m = make_menu(g_player.name + "'s progress. " + g_progress.summary() + nav_hint());
+	for (uint i = 0; i < g_games.length(); i++) {
+		GameInfo@ gi = g_games[i];
+		int p = g_progress.levels_passed(gi.id);
+		m.add_item(gi.title + ": " + p + " of 60 levels passed, level " + g_progress.unlocked(gi.id) + " open.", gi.id);
+	}
+	int mem = 0;
+	for (uint i = 0; i < g_games.length(); i++) mem += g_progress.levels_passed("memory_" + g_games[i].id);
+	m.add_item("Memory Match, all holidays and seasons: " + mem + " levels passed.", "memory");
+	m.add_item("Go back", "back");
+	run_menu(m);
+}

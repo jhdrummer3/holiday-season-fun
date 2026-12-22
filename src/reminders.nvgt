@@ -1,0 +1,243 @@
+// Holiday & Seasons Fun reminders: what, when, how often, and how early to warn.
+// They are kept in reminders.txt, one per line, so the small Linux helper
+// (tools/holiday-fun-reminders) can ring them while the program is closed.
+// Each line: id, date, time, repeat, minutes early, last rung, snoozed until,
+// words. Separated by tabs. Time is HH:MM or "allday".
+
+const int REPEAT_ONCE = 0;
+const int REPEAT_DAILY = 1;
+const int REPEAT_WEEKLY = 2;
+const int REPEAT_MONTHLY = 3;
+const int REPEAT_YEARLY = 4;
+string[] repeat_words = {"once", "daily", "weekly", "monthly", "yearly"};
+string[] repeat_names = {"Just once", "Every day", "Every week", "Every month", "Every year"};
+
+int[] early_choices = {0, 5, 10, 15, 30, 60, 120, 1440};
+
+string early_name(int minutes) {
+	if (minutes == 0) return "At the time";
+	if (minutes == 1440) return "1 day before";
+	if (minutes >= 60) return (minutes / 60) + (minutes == 60 ? " hour before" : " hours before");
+	return minutes + " minutes before";
+}
+
+// All-day reminders ring at this time of day (minutes after midnight).
+int g_allday_minutes = 9 * 60;
+
+class Reminder {
+	int id = 0;
+	int start_dn = 0;
+	int minutes = -1;      // time of day, or -1 for all day
+	int repeat = REPEAT_ONCE;
+	int early = 0;         // warn this many minutes before
+	int64 last_rung = 0;   // the occurrence (abs minutes) last rung for
+	int64 snooze_until = 0;
+	string text;
+
+	bool all_day() { return minutes < 0; }
+
+	int ring_minutes() { return all_day() ? g_allday_minutes : minutes; }
+
+	// Does it happen on this day?
+	bool on_day(int dn) {
+		if (dn < start_dn) return false;
+		if (repeat == REPEAT_ONCE) return dn == start_dn;
+		if (repeat == REPEAT_DAILY) return true;
+		if (repeat == REPEAT_WEEKLY) return (dn - start_dn) % 7 == 0;
+		int sy, sm, sd, y, m, d;
+		civil_from_days(start_dn, sy, sm, sd);
+		civil_from_days(dn, y, m, d);
+		if (repeat == REPEAT_MONTHLY) {
+			int want = sd;
+			if (want > days_in_month(y, m)) want = days_in_month(y, m);
+			return d == want;
+		}
+		if (repeat == REPEAT_YEARLY) {
+			if (m != sm) return false;
+			int want = sd;
+			if (want > days_in_month(y, m)) want = days_in_month(y, m);
+			return d == want;
+		}
+		return false;
+	}
+
+	// The next day it happens, from this day on; -1 if never again.
+	int next_day(int from_dn) {
+		if (from_dn < start_dn) from_dn = start_dn;
+		if (repeat == REPEAT_ONCE) return (from_dn == start_dn) ? start_dn : -1;
+		for (int i = 0; i < 400; i++) {
+			if (on_day(from_dn + i)) return from_dn + i;
+		}
+		return -1;
+	}
+
+	string when_text() {
+		string t = all_day() ? "all day" : "at " + time_text(minutes);
+		if (repeat == REPEAT_ONCE) return date_long(start_dn) + ", " + t;
+		if (repeat == REPEAT_DAILY) return "every day, " + t;
+		if (repeat == REPEAT_WEEKLY) return "every " + weekday_names[weekday_of(start_dn)] + ", " + t;
+		if (repeat == REPEAT_MONTHLY) return "every month on day " + dn_day(start_dn) + ", " + t;
+		return "every year on " + date_short(start_dn) + ", " + t;
+	}
+
+	string describe() {
+		string s = text + ", " + when_text();
+		if (early > 0) s += ", warns " + early_name(early);
+		return s;
+	}
+
+	string to_line() {
+		int y, m, d;
+		civil_from_days(start_dn, y, m, d);
+		string date = y + "-" + (m < 10 ? "0" : "") + m + "-" + (d < 10 ? "0" : "") + d;
+		string t = "allday";
+		if (!all_day()) {
+			int h = minutes / 60;
+			int mi = minutes % 60;
+			t = (h < 10 ? "0" : "") + h + ":" + (mi < 10 ? "0" : "") + mi;
+		}
+		string clean = text.replace("\t", " ", true).replace("\n", " ", true).replace("\r", " ", true);
+		return id + "\t" + date + "\t" + t + "\t" + repeat_words[repeat] + "\t" + early + "\t" + last_rung + "\t" + snooze_until + "\t" + clean;
+	}
+
+	bool from_line(const string&in line) {
+		string[]@ f = line.split("\t");
+		if (f.length() < 8) return false;
+		id = parse_int(f[0]);
+		string[]@ dp = f[1].split("-");
+		if (dp.length() != 3) return false;
+		int y = parse_int(dp[0]);
+		int m = parse_int(dp[1]);
+		int d = parse_int(dp[2]);
+		if (y < 1900 || m < 1 || m > 12 || d < 1 || d > days_in_month(y, m)) return false;
+		start_dn = day_number(y, m, d);
+		if (f[2] == "allday") minutes = -1;
+		else {
+			string[]@ tp = f[2].split(":");
+			if (tp.length() != 2) return false;
+			minutes = parse_int(tp[0]) * 60 + parse_int(tp[1]);
+			if (minutes < 0 || minutes >= 1440) return false;
+		}
+		repeat = repeat_words.find(f[3]);
+		if (repeat < 0) repeat = REPEAT_ONCE;
+		early = parse_int(f[4]);
+		if (early < 0) early = 0;
+		last_rung = int64(parse_double(f[5]));
+		snooze_until = int64(parse_double(f[6]));
+		// The words may hold tabs only if someone edited the file by hand.
+		string[] rest;
+		for (uint i = 7; i < f.length(); i++) rest.insert_last(f[i]);
+		text = join(rest, " ").trim_whitespace();
+		if (text.empty()) text = "Reminder";
+		return true;
+	}
+}
+
+class ReminderBook {
+	Reminder@[] items;
+	string folder;
+	string heart_folder;   // the app folder, shared by all players
+
+	string path() { return folder + "/reminders.txt"; }
+	string heartbeat_path() { return (heart_folder.empty() ? folder : heart_folder) + "/running.txt"; }
+
+	void load() {
+		items.resize(0);
+		if (!file_exists(path())) return;
+		string[]@ lines = file_get_contents(path()).split("\n");
+		for (uint i = 0; i < lines.length(); i++) {
+			string l = lines[i];
+			if (l.trim_whitespace().empty() || l.substr(0, 1) == "#") continue;
+			Reminder r;
+			if (r.from_line(l)) items.insert_last(r);
+		}
+	}
+
+	void save() {
+		string s = "# Holiday & Seasons Fun reminders. id, date, time, repeat, minutes early, last rung, snoozed until, words (tab separated)\n";
+		for (uint i = 0; i < items.length(); i++) s += items[i].to_line() + "\n";
+		file_put_contents(path() + ".new", s);
+		if (file_exists(path())) file_delete(path());
+		file_move(path() + ".new", path());
+	}
+
+	int next_id() {
+		int best = 0;
+		for (uint i = 0; i < items.length(); i++) if (items[i].id > best) best = items[i].id;
+		return best + 1;
+	}
+
+	void add(Reminder@ r) {
+		r.id = next_id();
+		// Do not ring for times that have already passed today.
+		int64 now = abs_now();
+		int occ = r.next_day(today_dn());
+		if (occ == today_dn() && abs_minutes(occ, r.ring_minutes()) <= now) r.last_rung = abs_minutes(occ, r.ring_minutes());
+		items.insert_last(r);
+		save();
+	}
+
+	void remove(Reminder@ r) {
+		for (uint i = 0; i < items.length(); i++) {
+			if (items[i] is r) {
+				items.remove_at(i);
+				break;
+			}
+		}
+		save();
+	}
+
+	// Reminders on one day, sorted by time (all-day ones first).
+	Reminder@[] on_day(int dn) {
+		Reminder@[] found;
+		for (uint i = 0; i < items.length(); i++) {
+			if (items[i].on_day(dn)) found.insert_last(items[i]);
+		}
+		for (uint a = 1; a < found.length(); a++) {
+			for (uint b = a; b > 0 && found[b - 1].minutes > found[b].minutes; b--) {
+				Reminder@ t = found[b - 1];
+				@found[b - 1] = found[b];
+				@found[b] = t;
+			}
+		}
+		return found;
+	}
+
+	// The reminder that should ring now, if any. Looks at today and tomorrow,
+	// so "1 day before" and "1 hour before" warnings work across midnight.
+	// Missed reminders still ring if they are less than 12 hours late.
+	Reminder@ due_now(int64 now, int64 &out occurrence) {
+		occurrence = 0;
+		int today = int(now / 1440);
+		for (uint i = 0; i < items.length(); i++) {
+			Reminder@ r = items[i];
+			if (r.snooze_until > 0) {
+				if (now >= r.snooze_until) {
+					occurrence = r.last_rung;
+					return r;
+				}
+				continue;
+			}
+			for (int k = -1; k <= 1; k++) {
+				int dn = today + k;
+				if (!r.on_day(dn)) continue;
+				int64 occ = abs_minutes(dn, r.ring_minutes());
+				int64 warn = occ - r.early;
+				if (now >= warn && now < occ + 720 && r.last_rung < occ) {
+					occurrence = occ;
+					return r;
+				}
+			}
+		}
+		return null;
+	}
+
+	// So the Linux helper knows not to ring a second time while we are open.
+	void heartbeat() {
+		file_put_contents(heartbeat_path(), "" + abs_now() + "\n");
+	}
+
+	void stop_heartbeat() {
+		if (file_exists(heartbeat_path())) file_delete(heartbeat_path());
+	}
+}

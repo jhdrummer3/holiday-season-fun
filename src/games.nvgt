@@ -1,0 +1,965 @@
+// Holiday & Seasons Fun: one game for each holiday, a party game for every
+// other holiday, four season games, and Memory Match for all of them.
+// Every game has 60 levels and is played with the arrow keys and Enter (or
+// swipes and a double tap on a phone). S says the score, Escape pauses.
+
+class GameInfo {
+	string id;
+	string title;
+	string holiday;   // the holiday or season it belongs to, in words
+	string unit;      // what you collect
+	uint color;
+	GameInfo() {}
+	GameInfo(const string&in i, const string&in t, const string&in h, const string&in u, uint c) {
+		id = i; title = t; holiday = h; unit = u; color = c;
+	}
+}
+
+GameInfo@[] g_games = {
+	GameInfo("gifts", "Gift Catch", "Christmas", "gifts", 0xC62828),
+	GameInfo("resolution", "Resolution Keeper", "New Year's", "good choices", 0x7E57C2),
+	GameInfo("hearts", "Heart Catcher", "Valentine's Day", "hearts", 0xE91E63),
+	GameInfo("rainbow", "Rainbow Road", "St. Patrick's Day", "gold coins", 0x2E7D32),
+	GameInfo("eggs", "Egg Hunt", "Easter", "points", 0xF48FB1),
+	GameInfo("breakfast", "Breakfast in Bed", "Mother's Day", "courses served", 0xFF8A65),
+	GameInfo("grill", "Grill Master", "Father's Day", "burgers", 0x8D6E63),
+	GameInfo("fireworks", "Fireworks Finale", "Fourth of July", "points", 0x1565C0),
+	GameInfo("trick", "Trick or Treat Street", "Halloween", "candies", 0xEF6C00),
+	GameInfo("dishes", "Pass the Dishes", "Thanksgiving", "dishes passed", 0xA1887F),
+	GameInfo("party", "Balloon Party", "Any other holiday, birthday or day", "points", 0x00ACC1),
+	GameInfo("spring", "Puddle Jump", "Spring", "points", 0x66BB6A),
+	GameInfo("summer", "Fishing Trip", "Summer", "fish", 0xFFB300),
+	GameInfo("fall", "Leaf Rake", "Fall", "leaf piles", 0xD84315),
+	GameInfo("winter", "Sled Run", "Winter", "points", 0x4FC3F7)
+};
+
+GameInfo@ game_info(const string&in id) {
+	for (uint i = 0; i < g_games.length(); i++) if (g_games[i].id == id) return g_games[i];
+	return g_games[10];
+}
+
+bool is_memory(const string&in id) {
+	return id.length() > 7 && id.substr(0, 7) == "memory_";
+}
+
+string game_title(const string&in id) {
+	if (is_memory(id)) {
+		GameInfo@ gi = game_info(id.substr(7));
+		return memory_theme_name(gi) + " Memory Match";
+	}
+	return game_info(id).title;
+}
+
+// The name of the day for the party game: today's holiday, or "".
+string g_party_name = "";
+
+// Plays one level of a game.
+void run_level(const string&in id, int level) {
+	g_level = level;
+	g_current_game = id;
+	if (is_memory(id)) {
+		game_memory(game_info(id.substr(7)));
+		return;
+	}
+	GameInfo@ gi = game_info(id);
+	if (id == "gifts") game_gifts(gi);
+	else if (id == "resolution") game_resolution(gi);
+	else if (id == "hearts") game_hearts(gi);
+	else if (id == "rainbow") game_rainbow(gi);
+	else if (id == "eggs") game_eggs(gi);
+	else if (id == "breakfast") game_breakfast(gi);
+	else if (id == "grill") game_grill(gi);
+	else if (id == "fireworks") game_fireworks(gi);
+	else if (id == "trick") game_trick(gi);
+	else if (id == "dishes") game_dishes(gi);
+	else if (id == "spring") game_spring(gi);
+	else if (id == "summer") game_summer(gi);
+	else if (id == "fall") game_fall(gi);
+	else if (id == "winter") game_winter(gi);
+	else game_party(gi);
+}
+
+// Choose a level, play it, then go on to the next one or try again.
+void play_game(const string&in id) {
+	string title = game_title(id);
+	while (true) {
+		int open = g_progress.unlocked(id);
+		menu@ m = make_menu(title + ". " + g_progress.levels_passed(id) + " of 60 levels passed. Choose a level." + nav_hint());
+		for (int l = 1; l <= open; l++) {
+			string t = "Level " + l;
+			if (g_progress.passed(id, l)) t += ", passed";
+			else if (l == open) t += ", new";
+			int b = g_progress.best(id, l);
+			if (b > 0) t += ", best " + b;
+			m.add_item(t, "" + l);
+		}
+		if (open < LEVELS) m.add_item("Levels " + (open + 1) + " to 60 are locked. Pass level " + open + " to open the next.", "locked");
+		m.add_item("Go back", "back");
+		m.set_focused_item(open - 1, false);
+		m.focus_first_item = false;
+		string c = run_menu(m);
+		if (c == "" || c == "back") return;
+		if (c == "locked") continue;
+		int level = parse_int(c);
+		while (true) {
+			run_level(id, level);
+			menu@ after = make_menu("What next?");
+			after.intro_interrupt = false;
+			if (g_last_passed && level < LEVELS) after.add_item("Next level, level " + (level + 1), "next");
+			after.add_item("Play level " + level + " again", "again");
+			after.add_item("Choose another level", "levels");
+			after.add_item("Go back", "back");
+			g_screen.subheading = g_last_game_message;
+			string a = run_menu(after);
+			g_screen.subheading = "";
+			if (a == "next") level++;
+			else if (a == "again") continue;
+			else if (a == "levels") break;
+			else return;
+		}
+	}
+}
+
+string seconds_left(int total_ms) {
+	int left = (total_ms - game_ms() + 999) / 1000;
+	if (left < 0) left = 0;
+	return left + " seconds left";
+}
+
+// Ticks in the last 5 seconds of a timed game.
+int g_last_tick = -1;
+void time_ticks(int total_ms) {
+	int left = (total_ms - game_ms()) / 1000;
+	if (left < 5 && left >= 0 && left != g_last_tick) {
+		g_last_tick = left;
+		sfx("tick", 0, 100, -4);
+	}
+}
+
+// Arrow keys for a row of spots: 2 spots Left Right; 3 Left Up Right;
+// 4 Left Up Down Right. Returns the spot, or -1.
+int spot_key(int arrow, int spots) {
+	if (arrow == 0) return -1;
+	if (spots == 2) return arrow == 1 ? 0 : (arrow == 3 ? 1 : -1);
+	if (spots == 3) return arrow == 1 ? 0 : (arrow == 2 ? 1 : (arrow == 3 ? 2 : -1));
+	if (spots == 4) return arrow == 1 ? 0 : (arrow == 2 ? 1 : (arrow == 4 ? 2 : 3));
+	return -1;
+}
+
+string spot_keys_words(int spots) {
+	if (spots == 2) return "Left for the left one, Right for the right one";
+	if (spots == 3) return "Left, Up for the middle, or Right";
+	return "Left, Up for the middle left, Down for the middle right, or Right";
+}
+
+// ==== Christmas: Gift Catch ====
+
+class Falling {
+	int spot;
+	bool coal;
+	int lands;   // game_ms when it reaches the bottom
+}
+
+void game_gifts(GameInfo@ gi) {
+	int spots = g_level <= 20 ? 3 : (g_level <= 40 ? 4 : 5);
+	int TOTAL = 45000 + lv_i(0, 15000);
+	int coal_pct = lv_i(12, 30);
+	int target = lv_i(6, 24);
+	string how = "Santa's sleigh drops presents from the sky into " + spots + " spots, from left to right. Listen to where each one falls and move under it with the Left and Right arrows to catch it in your sack. Lumps of coal make a low, rough sound: stay away from those, they knock a gift out of your sack. S says the score, Escape pauses.";
+	if (!game_intro(gi.holiday + " " + gi.title, how, "catch " + target + " gifts in " + (TOTAL / 1000) + " seconds, with " + spots + " spots.")) return;
+	g_last_tick = -1;
+	int you = spots / 2;
+	int caught = 0;
+	int next_drop = 800;
+	Falling@[] items;
+	g_pic.reset(gi.title, gi.color);
+	g_pic.spots = spots;
+	while (game_ms() < TOTAL || items.length() > 0) {
+		if (!game_step()) break;
+		int now = game_ms();
+		float progress = float(now) / float(TOTAL);
+		int a = arrow_pressed();
+		if (a == 1 && you > 0) { you--; sfx("sleigh_step", spot_pan(you, spots)); }
+		else if (a == 3 && you < spots - 1) { you++; sfx("sleigh_step", spot_pan(you, spots)); }
+		else if (a == 1 || a == 3) sfx("bump", spot_pan(you, spots));
+		if (now >= next_drop && now < TOTAL - 1500) {
+			Falling f;
+			f.spot = random(0, spots - 1);
+			f.coal = random(1, 100) <= coal_pct;
+			float pitch = lv_f(100, 140) + 25.0 * progress;
+			f.lands = now + int(1600.0 * 100.0 / pitch);
+			sfx(f.coal ? "coal_fall" : "gift_fall", spot_pan(f.spot, spots), pitch, f.coal ? -2 : 0);
+			items.insert_last(f);
+			next_drop = now + int(lv_f(2300, 1500) - 450.0 * progress) + random(0, 400);
+		}
+		for (int i = int(items.length()) - 1; i >= 0; i--) {
+			Falling@ f = items[i];
+			if (now < f.lands) continue;
+			float pan = spot_pan(f.spot, spots);
+			if (f.spot == you) {
+				if (f.coal) {
+					sfx("coal_hit", pan);
+					if (caught > 0) caught--;
+				} else {
+					caught++;
+					sfx("gift_catch", pan);
+				}
+			} else if (!f.coal) sfx("gift_miss", pan, 100, -4);
+			items.remove_at(i);
+		}
+		g_status = caught + " of " + target + " gifts, " + seconds_left(TOTAL) + ".";
+		g_pic.player_spot = you;
+		g_pic.spot_labels.resize(spots);
+		for (int k = 0; k < spots; k++) g_pic.spot_labels[k] = "";
+		for (uint i = 0; i < items.length(); i++) g_pic.spot_labels[items[i].spot] = items[i].coal ? "Coal" : "Gift";
+		g_pic.lines = {caught + " of " + target + " gifts", seconds_left(TOTAL)};
+		time_ticks(TOTAL);
+	}
+	level_end(gi.title, caught, "gifts", caught >= target, "");
+}
+
+// ==== New Year's: Resolution Keeper ====
+
+string[] good_habits = {"Go for a walk", "Drink a glass of water", "Read a chapter of a book", "Call a friend", "Eat an apple", "Go to bed on time", "Stretch for five minutes", "Put a dollar in savings", "Help a neighbor", "Practice your music", "Learn a new word", "Tidy your room", "Write a thank-you note", "Take the stairs", "Eat your vegetables"};
+string[] temptations = {"Stay up all night scrolling", "Eat a whole box of cookies", "Skip your walk", "Buy something you do not need", "Hit the snooze button five times", "Have a third soda", "Leave the dishes for tomorrow", "Watch one more episode at 3 in the morning", "Eat candy for breakfast", "Skip practice", "Stay on the couch all day", "Forget to call back"};
+
+void game_resolution(GameInfo@ gi) {
+	int per_month = lv_i(2, 4);
+	int slips_allowed = g_level <= 30 ? 3 : 2;
+	string how = "Keep your New Year's resolution all year long, from January to December. Each month brings choices. For a good habit, press Right to say yes. For a temptation, press Left to say no thanks. Good habits ring a bright bell, temptations sound wobbly. Answer before time runs out. Make it through December for a midnight surprise. S says the score, Escape pauses.";
+	if (!game_intro(gi.holiday + " " + gi.title, how, "get through all 12 months, " + per_month + " choices a month, with fewer than " + slips_allowed + " slips.")) return;
+	int good = 0;
+	int slips = 0;
+	int month = 0;
+	bool finished = false;
+	g_pic.reset(gi.title, gi.color);
+	g_pic.spots = 2;
+	g_pic.spot_labels = {"No thanks", "Yes"};
+	for (month = 0; month < 12 && slips < slips_allowed; month++) {
+		say(month_names[month] + ".", true);
+		sfx("ny_midnight", 0, 160 + month * 4, -14);
+		if (!game_wait(900)) break;
+		for (int round = 0; round < per_month && slips < slips_allowed; round++) {
+			bool is_good = random(0, 1) == 0;
+			string what = is_good ? good_habits[random(0, good_habits.length() - 1)] : temptations[random(0, temptations.length() - 1)];
+			sfx(is_good ? "ny_good" : "ny_temptation", 0, 100, -3);
+			say(what, true);
+			int limit = int(lv_f(5400, 3000)) - month * 120;
+			int started = game_ms();
+			int answer = 0;
+			g_pic.lines = {month_names[month], what, good + " good choices, slips " + slips + " of " + slips_allowed};
+			while (game_ms() - started < limit) {
+				if (!game_step()) break;
+				int a = arrow_pressed();
+				if (a == 1 || a == 3) { answer = a; break; }
+			}
+			if (g_game_stopped) break;
+			if ((answer == 3 && is_good) || (answer == 1 && !is_good)) {
+				good++;
+				sfx("ny_kept");
+			} else {
+				slips++;
+				sfx("ny_broken");
+				if (answer == 0) say("Too slow! Slip " + slips + " of " + slips_allowed + ".", true);
+				else say((is_good ? "That was a good habit! " : "Oh no, you gave in! ") + "Slip " + slips + " of " + slips_allowed + ".", true);
+				if (!game_wait(1400)) break;
+			}
+			g_status = good + " good choices, " + slips + " slips, month " + (month + 1) + " of 12.";
+			if (!game_wait(350)) break;
+		}
+		if (g_game_stopped) break;
+	}
+	if (!g_game_stopped && slips < slips_allowed) {
+		finished = true;
+		say("Ten, nine, eight, seven, six, five, four, three, two, one. Happy New Year!", true);
+		game_wait(4500);
+		sfx("ny_midnight");
+		for (int i = 0; i < 5 && !g_game_stopped; i++) {
+			sfx("firework_burst", float(random(-80, 80)), float(random(85, 120)));
+			game_wait(500);
+		}
+		good += 10;
+		game_wait(1200);
+	}
+	level_end(gi.title, good, "good choices", finished, finished ? "You kept your resolution all year! 10 bonus points." : "The resolution broke in " + month_names[month < 12 ? month : 11] + ".");
+}
+
+// ==== Valentine's Day: Heart Catcher ====
+
+void game_hearts(GameInfo@ gi) {
+	const int TOTAL = 45000;
+	int target = lv_i(8, 26);
+	float window = lv_f(30, 16);
+	int broken_pct = lv_i(8, 22);
+	string how = "Hearts float past you from one side to the other. Press Enter, or double tap on a phone, just as a heart passes right in front of you, in the middle. Pink hearts are worth 1, golden hearts ring higher and are worth 3, and a perfect catch is worth 1 more. Broken hearts sound low and sad: let those float by, catching one costs 2 hearts. S says the score, Escape pauses.";
+	if (!game_intro(gi.holiday + " " + gi.title, how, "get " + target + " hearts in 45 seconds.")) return;
+	g_last_tick = -1;
+	int hearts = 0;
+	g_pic.reset(gi.title, gi.color);
+	g_pic.spots = 5;
+	while (game_ms() < TOTAL && !g_game_stopped) {
+		float progress = float(game_ms()) / float(TOTAL);
+		int kind = random(1, 100);
+		string type = kind <= 100 - broken_pct - 13 ? "pink" : (kind <= 100 - broken_pct ? "gold" : "broken");
+		bool from_left = random(0, 1) == 0;
+		int dur = int(lv_f(2800, 1500) - 500.0 * progress) + random(-150, 150);
+		sound@ s = sfx_loop(type == "pink" ? "heart_float" : (type == "gold" ? "heart_gold" : "heart_broken"), from_left ? -100 : 100);
+		int start = game_ms();
+		bool tried = false;
+		while (game_ms() - start < dur) {
+			if (!game_step()) break;
+			float f = float(game_ms() - start) / float(dur);
+			float pan = from_left ? -100.0 + 200.0 * f : 100.0 - 200.0 * f;
+			s.pan = pan;
+			int spot = int((pan + 100.0) / 200.0 * 4.999);
+			g_pic.spot_labels = {"", "", "", "", ""};
+			g_pic.spot_labels[spot] = type == "pink" ? "Heart" : (type == "gold" ? "Gold" : "Broken");
+			g_pic.player_spot = 2;
+			g_pic.lines = {hearts + " of " + target + " hearts", seconds_left(TOTAL)};
+			g_status = hearts + " of " + target + " hearts, " + seconds_left(TOTAL) + ".";
+			time_ticks(TOTAL);
+			if (enter_pressed() && !tried) {
+				tried = true;
+				float off = abs(pan);
+				if (off <= window) {
+					if (type == "broken") {
+						sfx("heart_oops", pan);
+						hearts -= 2;
+						if (hearts < 0) hearts = 0;
+					} else {
+						int worth = type == "gold" ? 3 : 1;
+						if (off <= window / 2.8) worth++;
+						hearts += worth;
+						sfx("heart_catch", pan, type == "gold" ? 125 : 100);
+					}
+				} else sfx("heart_oops", pan, 100, -6);
+				break;
+			}
+		}
+		stop_loop(s);
+		if (!game_wait(random(150, 500))) break;
+	}
+	level_end(gi.title, hearts, "hearts", hearts >= target, "");
+}
+
+// ==== St. Patrick's Day: Rainbow Road ====
+
+string[] rainbow_colors = {"Red", "Orange", "Yellow", "Green", "Blue", "Indigo", "Violet"};
+
+void game_rainbow(GameInfo@ gi) {
+	int steps = lv_i(2, 4);
+	int decoy_from = 4 - g_level / 12;
+	if (decoy_from < 0) decoy_from = 0;
+	string how = "Walk along the rainbow to the pot of gold at the end! Each step, the path splits left and right. A cheerful jig plays on the safe side. Press the Left or Right arrow to step that way. Up plays the jig again. The wrong way drops you in the bog. As you climb through the colors the jig gets softer, the bog bubbles to trick you, and you have less time. You have three shamrock leaves. S says the score, Escape pauses.";
+	if (!game_intro(gi.holiday + " " + gi.title, how, "reach the pot of gold: 7 colors, " + steps + " steps each, with 3 shamrock leaves.")) return;
+	int coins = 0;
+	int leaves = 3;
+	int steps_done = 0;
+	bool reached = false;
+	g_pic.reset(gi.title, gi.color);
+	g_pic.spots = 2;
+	for (int band = 0; band < 7 && leaves > 0 && !g_game_stopped; band++) {
+		sfx("rainbow_" + (band + 1));
+		say(rainbow_colors[band] + "!", true);
+		if (!game_wait(900)) break;
+		for (int step = 0; step < steps && leaves > 0; step++) {
+			bool safe_left = random(0, 1) == 0;
+			float safe_pan = safe_left ? -80 : 80;
+			float jig_vol = -float(band) * lv_f(1.0, 2.8);
+			int limit = int(lv_f(6000, 3800)) - band * int(lv_f(250, 330));
+			sfx("shamrock", safe_pan, 100, jig_vol);
+			if (band >= decoy_from) sfx("bog", -safe_pan, 100, -12 + float(band) * 1.2);
+			int started = game_ms();
+			int answer = 0;
+			g_pic.spot_labels = {"Left", "Right"};
+			g_pic.lines = {rainbow_colors[band] + ", step " + (step + 1) + " of " + steps, coins + " gold coins, " + leaves + " shamrock leaves"};
+			g_status = coins + " gold coins, " + leaves + " shamrock leaves, " + rainbow_colors[band] + " step " + (step + 1) + ".";
+			while (game_ms() - started < limit) {
+				if (!game_step()) break;
+				int a = arrow_pressed();
+				if (a == 2) sfx("shamrock", safe_pan, 100, jig_vol);
+				if (a == 1 || a == 3) { answer = a; break; }
+			}
+			if (g_game_stopped) break;
+			bool ok = (answer == 1 && safe_left) || (answer == 3 && !safe_left);
+			if (ok) {
+				steps_done++;
+				coins += 10 + band * 5;
+				sfx("step", safe_pan);
+				sfx("rainbow_" + (band + 1), 0, 100 + step * 12, -6);
+			} else {
+				leaves--;
+				sfx("bog", answer == 0 ? 0 : -safe_pan);
+				if (answer == 0) say("Too slow, you slipped! " + leaves + " leaves left.", true);
+				else say("Splash! " + leaves + " leaves left.", true);
+				if (!game_wait(1500)) break;
+			}
+			if (!game_wait(450)) break;
+		}
+	}
+	if (!g_game_stopped && leaves > 0) {
+		reached = true;
+		sfx("pot_of_gold");
+		say("You found the pot of gold at the end of the rainbow!", true);
+		coins += 100 + leaves * 50;
+		game_wait(2500);
+	}
+	level_end(gi.title, coins, "gold coins", reached, reached ? "100 bonus coins for the pot of gold, and 50 for each leaf left." : "The leprechaun kept his gold this time. You made " + steps_done + " of " + (7 * steps) + " steps.");
+}
+
+// ==== Easter: Egg Hunt ====
+
+void game_eggs(GameInfo@ gi) {
+	int W = g_level <= 15 ? 7 : (g_level <= 35 ? 9 : 11);
+	int H = W;
+	int count = lv_i(3, 8);
+	bool golden = g_level >= 5;
+	int TOTAL = 60000 + count * 12000 - lv_i(0, 24000);
+	string how = "Easter eggs are hidden in a garden " + W + " steps wide and " + H + " steps long. The nearest egg peeps now and then. It sounds louder as you get closer, to the left or right of where it is, higher when it is ahead of you and lower when it is behind. Use the arrows to walk and Enter to look in the grass. From level 5 a golden egg worth 3 is hidden too; it only sings when you are near. S says the score and where you are, Escape pauses.";
+	if (!game_intro(gi.holiday + " " + gi.title, how, "find all " + count + " eggs in " + (TOTAL / 1000) + " seconds, in a garden " + W + " by " + H + ".")) return;
+	g_last_tick = -1;
+	int px = W / 2;
+	int py = H / 2;
+	int[] ex;
+	int[] ey;
+	bool[] found;
+	int total_eggs = count + (golden ? 1 : 0);
+	while (int(ex.length()) < total_eggs) {
+		int x = random(0, W - 1);
+		int y = random(0, H - 1);
+		if (abs(x - px) + abs(y - py) < 3) continue;
+		bool taken = false;
+		for (uint i = 0; i < ex.length(); i++) if (ex[i] == x && ey[i] == y) taken = true;
+		if (taken) continue;
+		ex.insert_last(x);
+		ey.insert_last(y);
+		found.insert_last(false);
+	}
+	// If there is a golden egg, it is the last one.
+	int eggs = 0;
+	int score = 0;
+	int next_chirp = 600;
+	int next_gold = 1200;
+	g_pic.reset(gi.title, gi.color);
+	g_pic.grid_w = W;
+	g_pic.grid_h = H;
+	g_pic.grid_marks.resize(W * H);
+	for (int i = 0; i < W * H; i++) g_pic.grid_marks[i] = 0;
+	while (game_ms() < TOTAL && eggs < count) {
+		if (!game_step()) break;
+		int a = arrow_pressed();
+		int nx = px;
+		int ny = py;
+		if (a == 1) nx--;
+		else if (a == 3) nx++;
+		else if (a == 2) ny--;
+		else if (a == 4) ny++;
+		if (a != 0) {
+			if (nx < 0 || ny < 0 || nx >= W || ny >= H) sfx("bump");
+			else {
+				px = nx;
+				py = ny;
+				sfx("grass_step", 0, float(random(90, 110)), -3);
+				next_chirp = game_ms() + 250;
+			}
+		}
+		int best = -1;
+		int bestd = 999;
+		for (int i = 0; i < count; i++) {
+			if (found[i]) continue;
+			int d = abs(ex[i] - px) + abs(ey[i] - py);
+			if (d < bestd) { bestd = d; best = i; }
+		}
+		if (best >= 0 && game_ms() >= next_chirp) {
+			float pan = float(ex[best] - px) * 22.0;
+			if (pan > 100) pan = 100;
+			if (pan < -100) pan = -100;
+			float pitch = ey[best] < py ? 118 : (ey[best] > py ? 84 : 100);
+			sfx("egg_chirp", pan, pitch, -float(bestd) * 2.4);
+			next_chirp = game_ms() + 700 + bestd * 80;
+		}
+		if (golden && !found[count] && game_ms() >= next_gold) {
+			int gd = abs(ex[count] - px) + abs(ey[count] - py);
+			if (gd <= 3) {
+				float pitch = ey[count] < py ? 118 : (ey[count] > py ? 84 : 100);
+				sfx("golden_egg_chirp", float(ex[count] - px) * 25.0, pitch, -float(gd) * 3.0);
+			}
+			next_gold = game_ms() + 1500;
+		}
+		if (enter_pressed()) {
+			int here = -1;
+			for (int i = 0; i < total_eggs; i++) if (!found[i] && ex[i] == px && ey[i] == py) here = i;
+			if (here >= 0) {
+				found[here] = true;
+				g_pic.grid_marks[py * W + px] = 1;
+				if (here == count) {
+					score += 3;
+					sfx("egg_found", 0, 125);
+					say("The golden egg! 3 points.", true);
+				} else {
+					eggs++;
+					score++;
+					sfx("egg_found");
+					say(eggs < count ? "Egg " + eggs + " of " + count + "!" : "That's all " + count + "!", true);
+				}
+			} else {
+				sfx("dig");
+				g_pic.grid_marks[py * W + px] = 2;
+				if (bestd == 1) say("Nothing here, but it is very close.", true);
+			}
+		}
+		g_pic.grid_x = px;
+		g_pic.grid_y = py;
+		g_pic.lines = {eggs + " of " + count + " eggs", seconds_left(TOTAL)};
+		g_status = eggs + " of " + count + " eggs, " + score + " points, " + seconds_left(TOTAL) + ". You are " + (px + 1) + " steps from the left and " + (py + 1) + " steps from the top.";
+		time_ticks(TOTAL);
+	}
+	bool all = eggs == count;
+	string extra = "You found " + eggs + " of " + count + " eggs.";
+	if (all && !g_game_stopped) {
+		int bonus = (TOTAL - game_ms()) / 10000;
+		score += bonus;
+		extra = "All " + count + " eggs found!" + (bonus > 0 ? " " + bonus + " bonus points for time left." : "");
+	}
+	level_end(gi.title, score, "points", all, extra);
+}
+
+// ==== Mother's Day: Breakfast in Bed ====
+
+string[] bk_names = {"flowers", "toast", "eggs", "juice"};   // Left, Up, Right, Down
+string[] bk_sounds = {"bk_flowers", "bk_toast", "bk_eggs", "bk_juice"};
+float[] bk_pans = {-70, 0, 70, 0};
+float[] bk_pitch = {100, 100, 100, 88};
+
+void game_breakfast(GameInfo@ gi) {
+	int target = lv_i(3, 14);
+	bool can_retry = g_level <= 40;
+	string how = "Make Mom breakfast in bed! Each round, listen to her order, then make it in the same order. Left is flowers, Up is toast, Right is eggs, and Down is juice. Every round her order gets one thing longer. Up to level 40, one mix-up is fine: she smiles and lets you try again. S says the score, Escape pauses.";
+	if (!game_intro(gi.holiday + " " + gi.title, how, "serve an order " + target + " things long.")) return;
+	int[] order;
+	int served = 0;
+	bool second_chance = can_retry;
+	g_pic.reset(gi.title, gi.color);
+	g_pic.spots = 4;
+	g_pic.spot_labels = {"Flowers", "Toast", "Eggs", "Juice"};
+	if (g_level <= 3) {
+		say("Flowers, toast, eggs, juice.", true);
+		for (int i = 0; i < 4; i++) {
+			sfx(bk_sounds[i], bk_pans[i], bk_pitch[i]);
+			if (!game_wait(700)) break;
+		}
+	}
+	while (order.length() < 1) order.insert_last(random(0, 3));
+	while (!g_game_stopped && served < target) {
+		order.insert_last(random(0, 3));
+		g_pic.lines = {"Order of " + order.length(), "Listen to Mom's order"};
+		say("Mom would like:", true);
+		if (!game_wait(1100)) break;
+		int gap = int(lv_f(800, 460));
+		for (uint i = 0; i < order.length(); i++) {
+			g_pic.player_spot = order[i];
+			sfx(bk_sounds[order[i]], bk_pans[order[i]], bk_pitch[order[i]]);
+			say(bk_names[order[i]], true);
+			if (!game_wait(gap)) break;
+		}
+		g_pic.player_spot = -1;
+		if (g_game_stopped) break;
+		say("Your turn.", true);
+		g_pic.lines = {"Order of " + order.length(), "Your turn"};
+		uint pos = 0;
+		bool mistake = false;
+		int last_key = game_ms();
+		while (pos < order.length()) {
+			if (!game_step()) break;
+			if (game_ms() - last_key > 8000) { mistake = true; say("Mom is still waiting.", true); break; }
+			int a = arrow_pressed();
+			if (a == 0) continue;
+			last_key = game_ms();
+			int pick = a == 1 ? 0 : (a == 2 ? 1 : (a == 3 ? 2 : 3));
+			g_pic.player_spot = pick;
+			sfx(bk_sounds[pick], bk_pans[pick], bk_pitch[pick]);
+			if (pick != order[pos]) { mistake = true; break; }
+			pos++;
+		}
+		if (g_game_stopped) break;
+		if (mistake) {
+			sfx("wrong");
+			if (second_chance) {
+				second_chance = false;
+				say("Oops! Mom smiles and says try that one again.", true);
+				order.remove_at(order.length() - 1);
+				if (!game_wait(2300)) break;
+				continue;
+			}
+			say("Oh no, breakfast is a mess!", true);
+			game_wait(1600);
+			break;
+		}
+		served = int(order.length());
+		g_status = "Served " + served + " of " + target + " things in a row.";
+		sfx("bk_serve");
+		if (!game_wait(1300)) break;
+	}
+	level_end(gi.title, served, "courses served", served >= target, served >= target ? "Mom says it is the best breakfast ever!" : "");
+}
+
+// ==== Father's Day: Grill Master ====
+
+class Grill {
+	int state = 0;      // 0 empty, 1 first side, 2 second side
+	int ready_at = 0;   // when this side is done
+	int empty_until = 0;
+	bool rang = false;  // the ready bell has rung for this side
+	sound@ loop;
+}
+
+void game_grill(GameInfo@ gi) {
+	int n = g_level <= 15 ? 2 : (g_level <= 40 ? 3 : 4);
+	int TOTAL = 60000 + lv_i(0, 15000);
+	int WINDOW = int(lv_f(3200, 1500));
+	int target = lv_i(4, 16);
+	string how = "Cook burgers for Dad's cookout on " + n + " grills. You hear each burger sizzle, rising in pitch as it cooks. When a grill dings, it is ready: press its arrow, " + spot_keys_words(n) + ", to flip it. After the second side dings, press again to serve it. Too early and it is still raw; wait too long and it burns. S says the score, Escape pauses.";
+	if (!game_intro(gi.holiday + " " + gi.title, how, "serve " + target + " burgers in " + (TOTAL / 1000) + " seconds, on " + n + " grills.")) return;
+	g_last_tick = -1;
+	Grill@[] grills;
+	for (int i = 0; i < n; i++) {
+		Grill g;
+		g.empty_until = 500 + i * 1700;
+		grills.insert_last(g);
+	}
+	int served = 0;
+	int burnt = 0;
+	g_pic.reset(gi.title, gi.color);
+	g_pic.spots = n;
+	while (game_ms() < TOTAL) {
+		if (!game_step()) break;
+		int now = game_ms();
+		int pressed = spot_key(arrow_pressed(), n);
+		g_pic.spot_labels.resize(n);
+		for (int i = 0; i < n; i++) {
+			g_pic.spot_labels[i] = "";
+			Grill@ g = grills[i];
+			float pan = spot_pan(i, n);
+			if (g.state == 0) {
+				if (now >= g.empty_until && now < TOTAL - 6000) {
+					g.state = 1;
+					g.rang = false;
+					g.ready_at = now + random(int(lv_f(5500, 4000)), int(lv_f(9000, 6500)));
+					sfx("plate", pan, 90, -6);
+					@g.loop = sfx_loop("sizzle", pan, 80, -6);
+				}
+				if (pressed == i) sfx("bump", pan);
+				continue;
+			}
+			float f = 1.0 - float(g.ready_at - now) / 7000.0;
+			if (f < 0) f = 0;
+			if (f > 1.3) f = 1.3;
+			g.loop.pitch = 80 + 50 * f;
+			bool is_ready = now >= g.ready_at;
+			g_pic.spot_labels[i] = is_ready ? "Ready!" : (g.state == 1 ? "Side 1" : "Side 2");
+			if (is_ready && !g.rang) {
+				g.rang = true;
+				sfx("grill_ready", pan);
+			}
+			if (pressed == i) {
+				if (!is_ready) {
+					sfx("wrong", pan, 100, -6);
+					say("Not yet!", true);
+				} else if (g.state == 1) {
+					g.state = 2;
+					g.rang = false;
+					g.ready_at = now + random(int(lv_f(4500, 3000)), int(lv_f(7500, 5000)));
+					sfx("flip", pan);
+				} else {
+					served++;
+					sfx("flip", pan);
+					sfx("gift_catch", pan, 80, -4);
+					stop_loop(g.loop);
+					g.state = 0;
+					g.empty_until = now + random(800, 2500);
+				}
+			} else if (is_ready && now - g.ready_at > WINDOW) {
+				burnt++;
+				sfx("burnt", pan);
+				stop_loop(g.loop);
+				g.state = 0;
+				g.empty_until = now + random(1500, 3000);
+			}
+		}
+		g_pic.lines = {served + " of " + target + " burgers", seconds_left(TOTAL) + ", " + burnt + " burnt"};
+		g_status = served + " of " + target + " burgers served, " + burnt + " burnt, " + seconds_left(TOTAL) + ".";
+		time_ticks(TOTAL);
+	}
+	level_end(gi.title, served, "burgers", served >= target, burnt == 0 ? "Not a single burger burnt!" : burnt + " burnt.");
+}
+
+// ==== Fourth of July: Fireworks Finale ====
+
+void game_fireworks(GameInfo@ gi) {
+	int rockets = lv_i(15, 30);
+	int perfect = int(lv_f(180, 90));
+	int ok_window = int(lv_f(450, 260));
+	int target = int(float(rockets) * lv_f(0.7, 1.7));
+	string how = "Light up the sky for the Fourth of July! Rockets whistle up on the left, in the middle, or on the right. Just as the whistle reaches the top, press that rocket's arrow: Left, Up for the middle, or Right. Right on time makes a big boom worth 3. A little early or late is worth 1. The wrong arrow or a missed rocket fizzles out. They get faster. S says the score, Escape pauses.";
+	if (!game_intro(gi.holiday + " " + gi.title, how, target + " points from " + rockets + " rockets.")) return;
+	int points = 0;
+	int big = 0;
+	g_pic.reset(gi.title, gi.color);
+	g_pic.spots = 3;
+	for (int r = 0; r < rockets && !g_game_stopped; r++) {
+		int spot = random(0, 2);
+		float pan = spot_pan(spot, 3);
+		float pitch = lv_f(100, 135) + float(r) * 1.2;
+		int flight = int(1600.0 * 100.0 / pitch);
+		sfx("rocket", pan, pitch);
+		int start = game_ms();
+		int answer = 0;
+		int when = 0;
+		g_pic.spot_labels = {"", "", ""};
+		g_pic.spot_labels[spot] = "Rocket";
+		g_pic.lines = {points + " of " + target + " points", "Rocket " + (r + 1) + " of " + rockets};
+		g_status = points + " of " + target + " points, rocket " + (r + 1) + " of " + rockets + ".";
+		while (game_ms() - start < flight + ok_window) {
+			if (!game_step()) break;
+			int a = arrow_pressed();
+			if (a == 1 || a == 2 || a == 3) {
+				answer = a;
+				when = game_ms() - start;
+				break;
+			}
+		}
+		if (g_game_stopped) break;
+		int want = spot == 0 ? 1 : (spot == 1 ? 2 : 3);
+		int off = abs(when - flight);
+		g_pic.spot_labels[spot] = "";
+		if (answer == want && off <= perfect) {
+			points += 3;
+			big++;
+			sfx("big_burst", pan, float(random(90, 115)));
+		} else if (answer == want && off <= ok_window) {
+			points += 1;
+			sfx("firework_burst", pan, float(random(90, 120)));
+		} else sfx("fizzle", pan);
+		if (!game_wait(random(500, 1100) - r * 12)) break;
+	}
+	if (!g_game_stopped) {
+		sfx("crowd_cheer");
+		game_wait(1800);
+	}
+	level_end(gi.title, points, "points", points >= target, big + " big booms.");
+}
+
+// ==== Halloween: Trick or Treat Street ====
+
+void game_trick(GameInfo@ gi) {
+	int TOTAL = lv_i(60000, 90000);
+	int ghost_pct = lv_i(10, 30);
+	int friendly_pct = lv_i(70, 50);
+	int target = lv_i(5, 22);
+	string how = "Trick or treat down the street! At each house, listen. A music box means a friendly house: press Up to knock and get candy. A creaky, spooky house is haunted: press Right to walk past it, or you will get a fright and drop candy. Right also walks on from any house. Watch out for ghosts that float up beside you: press Down to hide behind a bush before they reach you. S says the score, Escape pauses.";
+	if (!game_intro(gi.holiday + " " + gi.title, how, "collect " + target + " candies in " + (TOTAL / 1000) + " seconds.")) return;
+	g_last_tick = -1;
+	int candy = 0;
+	int houses = 0;
+	g_pic.reset(gi.title, gi.color);
+	g_pic.spots = 1;
+	while (game_ms() < TOTAL && !g_game_stopped) {
+		sfx("footsteps");
+		if (!game_wait(700)) break;
+		if (houses > 1 && random(1, 100) <= ghost_pct) {
+			float side = random(0, 1) == 0 ? -70 : 70;
+			sound@ ghost = sfx_loop("ghost", side, 100, -24);
+			g_pic.spot_labels = {"Ghost!"};
+			int start = game_ms();
+			int reach = int(lv_f(2800, 1500));
+			bool hid = false;
+			while (game_ms() - start < reach) {
+				if (!game_step()) break;
+				float f = float(game_ms() - start) / float(reach);
+				ghost.volume = -24 + 24 * f;
+				ghost.pan = side * (1 - f * 0.7);
+				if (arrow_pressed() == 4) { hid = true; break; }
+			}
+			stop_loop(ghost);
+			if (g_game_stopped) break;
+			if (hid) {
+				sfx("hide");
+				say("You hid. The ghost floats away.", true);
+			} else {
+				sfx("boo");
+				int lost = candy < 3 ? candy : 3;
+				candy -= lost;
+				say("Boo! The ghost took " + lost + " candies.", true);
+			}
+			if (!game_wait(1400)) break;
+			continue;
+		}
+		houses++;
+		bool friendly = random(1, 100) <= friendly_pct;
+		g_pic.spot_labels = {friendly ? "House" : "Spooky house"};
+		g_pic.lines = {candy + " of " + target + " candies", "House " + houses + ", " + seconds_left(TOTAL)};
+		g_status = candy + " of " + target + " candies, house " + houses + ", " + seconds_left(TOTAL) + ".";
+		sfx(friendly ? "house_friendly" : "house_haunted");
+		int start = game_ms();
+		int answer = 0;
+		while (game_ms() - start < int(lv_f(5000, 2800))) {
+			if (!game_step()) break;
+			time_ticks(TOTAL);
+			int a = arrow_pressed();
+			if (a == 2 || a == 3) { answer = a; break; }
+			if (enter_pressed()) { answer = 2; break; }
+		}
+		if (g_game_stopped) break;
+		if (answer == 2) {
+			sfx("knock");
+			if (!game_wait(700)) break;
+			if (friendly) {
+				int got = random(1, 100) <= 15 ? 3 : 1;
+				candy += got;
+				sfx("candy");
+				if (got > 1) say("A full-size candy bar! 3 candies.", true);
+			} else {
+				sfx("boo");
+				int lost = candy < 2 ? candy : 2;
+				candy -= lost;
+				say("A trick! You dropped " + lost + " candies.", true);
+				if (!game_wait(900)) break;
+			}
+		}
+		time_ticks(TOTAL);
+	}
+	level_end(gi.title, candy, "candies", candy >= target, "You visited " + houses + " houses.");
+}
+
+// ==== Thanksgiving: Pass the Dishes ====
+
+string[] dishes = {"mashed potatoes", "gravy", "stuffing", "cranberry sauce", "green beans", "sweet potatoes", "corn bread", "dinner rolls", "pumpkin pie", "mac and cheese", "corn", "butter"};
+string[] diners = {"Grandma", "Uncle Ray", "Cousin Jo"};
+
+void game_dishes(GameInfo@ gi) {
+	const int TOTAL = 60000;
+	int target = lv_i(8, 24);
+	int dog_pct = g_level >= 20 ? lv_i(0, 22) : 0;
+	string how = "It is Thanksgiving dinner and everyone is hungry! Grandma sits on your left, Uncle Ray across from you, and Cousin Jo on your right. When someone asks for a dish, pass it: Left for Grandma, Up for Uncle Ray, Right for Cousin Jo. Each request rings a little bell from where that person sits. From level 20 the dog begs too: do not pass anything to the dog, just wait. S says the score, Escape pauses.";
+	if (!game_intro(gi.holiday + " " + gi.title, how, "pass " + target + " dishes in 60 seconds.")) return;
+	g_last_tick = -1;
+	int passed = 0;
+	int spills = 0;
+	g_pic.reset(gi.title, gi.color);
+	g_pic.spots = 3;
+	while (game_ms() < TOTAL && !g_game_stopped) {
+		float progress = float(game_ms()) / float(TOTAL);
+		bool dog = random(1, 100) <= dog_pct;
+		int who = random(0, 2);
+		string dish = dishes[random(0, dishes.length() - 1)];
+		float pan = spot_pan(who, 3);
+		int limit = int(lv_f(5000, 3000) - 1200.0 * progress);
+		if (dog) {
+			sfx("gobble", 0, 160, -4);
+			say("The dog begs for the " + dish + ".", true);
+			limit = 2200;
+		} else {
+			sfx("dish_ask", pan, who == 0 ? 90 : (who == 1 ? 100 : 112));
+			say(diners[who] + ": " + dish + ", please.", true);
+		}
+		g_pic.spot_labels = {"", "", ""};
+		if (!dog) g_pic.spot_labels[who] = dish;
+		g_pic.player_spot = 1;
+		int start = game_ms();
+		int answer = 0;
+		while (game_ms() - start < limit) {
+			if (!game_step()) break;
+			g_pic.lines = {passed + " of " + target + " dishes", seconds_left(TOTAL)};
+			g_status = passed + " of " + target + " dishes passed, " + seconds_left(TOTAL) + ".";
+			time_ticks(TOTAL);
+			int a = arrow_pressed();
+			if (a >= 1 && a <= 3) { answer = a; break; }
+		}
+		if (g_game_stopped) break;
+		if (dog) {
+			if (answer == 0) {
+				passed++;
+				sfx("point");
+				say("Good, no scraps for the dog.", true);
+			} else {
+				spills++;
+				sfx("wrong");
+				say("Oops, the dog got it!", true);
+			}
+			if (!game_wait(900)) break;
+			continue;
+		}
+		int want = who + 1;
+		if (answer == want) {
+			passed++;
+			sfx("dish_pass", pan);
+		} else if (answer == 0) {
+			spills++;
+			sfx("gobble", pan);
+			say("Too slow! " + diners[who] + " reached for it.", true);
+			if (!game_wait(900)) break;
+		} else {
+			spills++;
+			sfx("wrong", spot_pan(answer - 1, 3));
+			say("That was " + diners[answer - 1] + "!", true);
+			if (!game_wait(900)) break;
+		}
+		if (!game_wait(random(250, 650))) break;
+	}
+	level_end(gi.title, passed, "dishes passed", passed >= target, spills == 0 ? "No mix-ups at all!" : spills + " mix-ups.");
+}
+
+// ==== Any other holiday: Balloon Party ====
+
+void game_party(GameInfo@ gi) {
+	int balloons = lv_i(6, 12);
+	int max_size = lv_i(16, 12);
+	int target = int(float(balloons) * lv_f(2.0, 3.0));
+	string day = g_party_name.empty() ? "" : "Happy " + g_party_name + "! ";
+	string how = day + "Blow up party balloons. Press Up to pump air into a balloon: each pump is worth a point, and you hear the balloon stretch higher. Press Enter, or Right, to tie it off and keep its points. But every balloon pops at a different size, and a popped balloon is worth nothing! S says the score, Escape pauses.";
+	if (!game_intro("Holiday Party: " + gi.title, how, target + " points from " + balloons + " balloons.")) return;
+	int total = 0;
+	int popped = 0;
+	g_pic.reset(gi.title, gi.color);
+	g_pic.spots = 1;
+	for (int b = 0; b < balloons && !g_game_stopped; b++) {
+		int limit = random(3, max_size);
+		if (random(1, 100) <= 12) limit = random(max_size, max_size + 8);
+		int pumps = 0;
+		say("Balloon " + (b + 1) + ".", true);
+		if (!game_wait(700)) break;
+		bool done = false;
+		while (!done) {
+			if (!game_step()) break;
+			g_pic.spot_labels = {"Balloon " + (b + 1) + ": " + pumps};
+			g_pic.lines = {total + " of " + target + " points", "Balloon " + (b + 1) + " of " + balloons};
+			g_status = total + " of " + target + " points. This balloon has " + pumps + " pumps. Balloon " + (b + 1) + " of " + balloons + ".";
+			int a = arrow_pressed();
+			if (a == 2) {
+				pumps++;
+				sfx("pump");
+				if (pumps >= limit) {
+					sfx("pop");
+					popped++;
+					say("Pop!", true);
+					done = true;
+					break;
+				}
+				sfx("balloon_squeak", 0, 70 + pumps * 7, -4);
+				say("" + pumps, true);
+			} else if (a == 3 || enter_pressed()) {
+				if (pumps == 0) {
+					say("Pump it up first.", true);
+					continue;
+				}
+				total += pumps;
+				sfx("tie");
+				sfx("party_horn", float(random(-50, 50)));
+				say(pumps + " points.", true);
+				done = true;
+			}
+		}
+		if (!game_wait(1100)) break;
+	}
+	level_end(gi.title, total, "points", total >= target, popped == 0 ? "Not one balloon popped!" : popped + " balloons popped.");
+}

@@ -1,0 +1,58 @@
+// Checks the date math, holidays and reminders. Run: nvgt tests/test_dates.nvgt
+#include "../src/dates.nvgt"
+#include "../src/reminders.nvgt"
+int fails = 0;
+int checks = 0;
+void check(bool ok, const string&in what) {
+	checks++;
+	if (!ok) { fails++; println("FAIL: " + what); }
+}
+void main() {
+	check(day_number(1970, 1, 1) == 0, "epoch");
+	check(weekday_of(day_number(2026, 12, 21)) == 1, "Dec 21 2026 is Monday");
+	for (int dn = -800000; dn < 800000; dn += 37) {
+		int y, m, d; civil_from_days(dn, y, m, d);
+		if (day_number(y, m, d) != dn) { check(false, "round trip " + dn); break; }
+	}
+	check(date_long(easter_dn(2026)) == "Sunday, April 5, 2026", "Easter 2026: " + date_long(easter_dn(2026)));
+	check(date_short(easter_dn(2027)) == "March 28", "Easter 2027");
+	check(date_short(easter_dn(2025)) == "April 20", "Easter 2025");
+	check(date_long(holiday_dn("thanksgiving", 2026)) == "Thursday, November 26, 2026", "Thanksgiving 2026");
+	check(date_short(holiday_dn("mothers_day", 2027)) == "May 9", "Mother's Day 2027");
+	check(date_short(holiday_dn("fathers_day", 2027)) == "June 20", "Father's Day 2027");
+	check(date_short(holiday_dn("memorial_day", 2026)) == "May 25", "Memorial Day 2026");
+	check(date_short(holiday_dn("labor_day", 2026)) == "September 7", "Labor Day 2026");
+	check(date_short(holiday_dn("mlk_day", 2027)) == "January 18", "MLK 2027");
+	check(add_months(day_number(2027, 1, 31), 1) == day_number(2027, 2, 28), "Jan 31 plus a month");
+	check(add_months(day_number(2027, 1, 15), -1) == day_number(2026, 12, 15), "back a month over the year");
+	int when;
+	Holiday@ h = next_holiday(day_number(2026, 12, 21), when);
+	check(h.id == "christmas_eve" && when == day_number(2026, 12, 24), "next holiday after Dec 21");
+	check(holidays_on(day_number(2026, 12, 25))[0].id == "christmas", "Christmas on Dec 25");
+	check(time_text(0) == "12 AM" && time_text(13 * 60 + 5) == "1:05 PM", "times");
+	// Reminders
+	Reminder r;
+	r.start_dn = day_number(2027, 1, 31); r.repeat = REPEAT_MONTHLY; r.minutes = 8 * 60;
+	check(r.on_day(day_number(2027, 2, 28)), "monthly on the 31st rings on Feb 28");
+	check(!r.on_day(day_number(2027, 2, 27)), "not Feb 27");
+	r.repeat = REPEAT_WEEKLY;
+	check(r.on_day(day_number(2027, 2, 7)) && !r.on_day(day_number(2027, 2, 8)), "weekly");
+	r.text = "Take medicine"; r.early = 15;
+	Reminder r2;
+	check(r2.from_line(r.to_line()) && r2.text == "Take medicine" && r2.minutes == 480 && r2.repeat == REPEAT_WEEKLY && r2.early == 15, "save and load: " + r.to_line());
+	ReminderBook b;
+	b.items.insert_last(r);
+	int64 occ;
+	int64 at = abs_minutes(day_number(2027, 2, 7), 8 * 60 - 20);
+	check(@b.due_now(at, occ) == null, "not due 20 minutes early");
+	at += 6;
+	check(@b.due_now(at, occ) !is null && occ == abs_minutes(day_number(2027, 2, 7), 480), "due 14 minutes early");
+	r.last_rung = occ;
+	check(@b.due_now(at + 30, occ) == null, "not again after ringing");
+	r.last_rung = abs_minutes(day_number(2027, 3, 7), 0);
+	Reminder r3; r3.start_dn = day_number(2027, 3, 1); r3.minutes = -1; r3.early = 1440; r3.text = "Party";
+	b.items.insert_last(r3);
+	check(@b.due_now(abs_minutes(day_number(2027, 2, 28), 9 * 60), occ) is r3, "1 day early across the month");
+	println(checks + " checks, " + fails + " failed");
+	exit(fails == 0 ? 0 : 1);
+}

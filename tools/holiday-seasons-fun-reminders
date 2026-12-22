@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""Holiday & Seasons Fun reminder helper for Linux and Sona.
+
+Rings Holiday & Seasons Fun reminders while Holiday & Seasons Fun itself is closed: plays the
+reminder chime, says the reminder aloud (spd-say), and shows a note
+(notify-send). A systemd user timer runs it once a minute; install-local.sh
+sets that up. While Holiday & Seasons Fun is open it rings reminders itself, so this
+helper does nothing then (Holiday & Seasons Fun writes running.txt every 30 seconds).
+
+Each signed-in player has their own reminders.txt (players/NAME/), and
+this helper rings them all. It reads and writes the same files as
+Holiday & Seasons Fun:
+id, date, time, repeat, minutes early, last rung, snoozed until, words.
+
+Run by hand:  holiday-seasons-fun-reminders          (ring what is due now)
+              holiday-seasons-fun-reminders --list   (say nothing, print what is due)
+"""
+
+import calendar
+import datetime
+import os
+import subprocess
+import sys
+
+FOLDER = os.path.join(os.environ.get("XDG_DATA_HOME", os.path.expanduser("~/.local/share")), "SonaGroop", "HolidaySeasonsFun")
+HEARTBEAT = os.path.join(FOLDER, "running.txt")
+SOUND = os.environ.get("HOLIDAY_FUN_SOUND", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "share", "holiday-seasons-fun", "sounds", "reminder.wav"))
+REPEATS = ["once", "daily", "weekly", "monthly", "yearly"]
+EPOCH = datetime.date(1970, 1, 1)
+
+
+def day_number(d):
+    return (d - EPOCH).days
+
+
+def from_day_number(n):
+    return EPOCH + datetime.timedelta(days=n)
+
+
+def abs_now():
+    now = datetime.datetime.now()
+    return day_number(now.date()) * 1440 + now.hour * 60 + now.minute
+
+
+def allday_minutes(folder):
+    try:
+        for line in open(os.path.join(folder, "settings.cfg"), encoding="utf-8"):
+            if line.startswith("allday="):
+                v = int(line.split("=", 1)[1])
+                if 0 <= v < 1440:
+                    return v
+    except (OSError, ValueError):
+        pass
+    return 540
+
+
+class Reminder:
+    def __init__(self, line):
+        f = line.rstrip("\n").split("\t")
+        if len(f) < 8:
+            raise ValueError("short line")
+        self.id = int(f[0])
+        y, m, d = (int(x) for x in f[1].split("-"))
+        self.start = day_number(datetime.date(y, m, d))
+        self.date_text = f[1]
+        if f[2] == "allday":
+            self.minutes = -1
+        else:
+            h, mi = (int(x) for x in f[2].split(":"))
+            self.minutes = h * 60 + mi
+        self.time_text = f[2]
+        self.repeat = REPEATS.index(f[3]) if f[3] in REPEATS else 0
+        self.early = max(0, int(f[4]))
+        self.last_rung = int(float(f[5]))
+        self.snooze = int(float(f[6]))
+        self.text = " ".join(f[7:]).strip() or "Reminder"
+
+    def to_line(self):
+        return "\t".join([str(self.id), self.date_text, self.time_text, REPEATS[self.repeat], str(self.early),
+                          str(self.last_rung), str(self.snooze), self.text])
+
+    def on_day(self, dn):
+        if dn < self.start:
+            return False
+        if self.repeat == 0:
+            return dn == self.start
+        if self.repeat == 1:
+            return True
+        if self.repeat == 2:
+            return (dn - self.start) % 7 == 0
+        s = from_day_number(self.start)
+        d = from_day_number(dn)
+        want = min(s.day, calendar.monthrange(d.year, d.month)[1])
+        if self.repeat == 3:
+            return d.day == want
+        return d.month == s.month and d.day == want
+
+
+def due(reminders, now, allday):
+    """The reminders to ring now, with the occurrence each is for."""
+    out = []
+    today = now // 1440
+    for r in reminders:
+        if r.snooze > 0:
+            if now >= r.snooze:
+                out.append((r, r.last_rung))
+            continue
+        ring = allday if r.minutes < 0 else r.minutes
+        for k in (-1, 0, 1):
+            dn = today + k
+            if not r.on_day(dn):
+                continue
+            occ = dn * 1440 + ring
+            if occ - r.early <= now < occ + 720 and r.last_rung < occ:
+                out.append((r, occ))
+                break
+    return out
+
+
+def time_words(minutes):
+    h, m = divmod(minutes, 60)
+    ap = "AM" if h < 12 else "PM"
+    h12 = h % 12 or 12
+    return "%d %s" % (h12, ap) if m == 0 else "%d:%02d %s" % (h12, m, ap)
+
+
+def ring(r, occ, today):
+    dn = occ // 1440
+    when = {0: "today", 1: "tomorrow", -1: "yesterday"}.get(dn - today, from_day_number(dn).strftime("%A, %B %d"))
+    msg = "Reminder: %s. %s." % (r.text, when if r.minutes < 0 else time_words(r.minutes) + " " + when)
+    for cmd in (["paplay", SOUND], ["pw-play", SOUND]):
+        if os.path.exists(SOUND):
+            try:
+                subprocess.run(cmd, timeout=10, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                break
+            except (OSError, subprocess.SubprocessError):
+                continue
+    try:
+        subprocess.Popen(["notify-send", "--app-name=Holiday & Seasons Fun", "--urgency=critical", "Holiday & Seasons Fun", msg],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
+    try:
+        subprocess.run(["spd-say", "--wait", "--application-name", "Holiday & Seasons Fun", msg], timeout=60,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return msg
+
+
+def player_folders():
+    found = []
+    if os.path.exists(os.path.join(FOLDER, "reminders.txt")):
+        found.append(FOLDER)
+    players = os.path.join(FOLDER, "players")
+    if os.path.isdir(players):
+        for name in sorted(os.listdir(players)):
+            f = os.path.join(players, name)
+            if os.path.exists(os.path.join(f, "reminders.txt")):
+                found.append(f)
+    return found
+
+
+def check_folder(folder, now, list_only):
+    path = os.path.join(folder, "reminders.txt")
+    header = []
+    reminders = []
+    for line in open(path, encoding="utf-8"):
+        if line.startswith("#"):
+            header.append(line)
+            continue
+        if not line.strip():
+            continue
+        try:
+            reminders.append(Reminder(line))
+        except ValueError:
+            pass
+    found = due(reminders, now, allday_minutes(folder))
+    if list_only:
+        for r, occ in found:
+            print("due:", r.text, "(" + os.path.basename(folder) + ")")
+        return
+    if not found:
+        return
+    for r, occ in found:
+        r.last_rung = occ
+        r.snooze = 0
+    tmp = path + ".new"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.writelines(header)
+        for r in reminders:
+            f.write(r.to_line() + "\n")
+    os.replace(tmp, path)
+    for r, occ in found:
+        ring(r, occ, now // 1440)
+
+
+def main():
+    list_only = "--list" in sys.argv
+    now = abs_now()
+    # The program is open and rings reminders itself.
+    if not list_only:
+        try:
+            beat = int(float(open(HEARTBEAT, encoding="utf-8").read().strip()))
+            if 0 <= now - beat <= 2:
+                return 0
+        except (OSError, ValueError):
+            pass
+    for folder in player_folders():
+        check_folder(folder, now, list_only)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
