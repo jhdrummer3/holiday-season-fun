@@ -12,7 +12,7 @@
 , libpulseaudio, alsa-lib, pipewire, speechd-minimal, udev, libdecor }:
 
 let
-  version = "1.0.1";
+  version = "1.1.0";
   libs = [ dbus.lib libarchive.lib libx11 libxext libxcursor libxi libxrandr
     libxfixes libxscrnsaver libxrender libxinerama libxkbcommon wayland libGL
     libpulseaudio alsa-lib pipewire speechd-minimal udev.out libdecor ];

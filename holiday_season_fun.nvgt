@@ -18,8 +18,10 @@
 #include "src/games.nvgt"
 #include "src/memory_seasons.nvgt"
 #include "src/profiles.nvgt"
+#include "src/google_calendar.nvgt"
+#include "src/google_menu.nvgt"
 
-const string VERSION = "1.0.1";
+const string VERSION = "1.1.0";
 const string APP_NAME = "Holiday Season Fun";
 
 string g_folder;           // where reminders, scores and settings are kept
@@ -136,6 +138,7 @@ void check_reminders(bool in_game) {
 	}
 	if (g_reminder_timer.elapsed < 1000) return;
 	g_reminder_timer.restart();
+	if (!in_game && @g_player != null) google_auto_sync(false);
 	int64 occ;
 	Reminder@ r = g_book.due_now(abs_now(), occ);
 	if (@r == null) return;
@@ -356,8 +359,9 @@ void add_reminder(int on_dn, const string&in words = "", int repeat = -1) {
 
 void reminder_menu(Reminder@ r) {
 	while (true) {
-		menu@ m = make_menu(r.describe() + "." + nav_hint());
-		m.add_item("Hear it: " + r.describe(), "hear");
+		bool from_google = is_google_reminder(r);
+		menu@ m = make_menu(r.describe() + "." + (from_google ? " From Google Calendar." : "") + nav_hint());
+		m.add_item("Hear it: " + r.describe() + (from_google ? ", from Google Calendar" : ""), "hear");
 		m.add_item("Change the words", "words");
 		m.add_item("Change the day", "day");
 		m.add_item("Change the time", "time");
@@ -388,6 +392,7 @@ void reminder_menu(Reminder@ r) {
 			y.add_item("No, keep it", "no");
 			y.add_item("Yes, delete it", "yes");
 			if (run_menu(y) == "yes") {
+				google_forget(r);
 				g_book.remove(r);
 				sfx("deleted");
 				say("Deleted.", true);
@@ -397,6 +402,8 @@ void reminder_menu(Reminder@ r) {
 			continue;
 		}
 		if (c != "hear") {
+			// A Google event you change here becomes your own reminder.
+			if (from_google) google_keep_as_mine(r);
 			r.last_rung = 0;
 			r.snooze_until = 0;
 			// Do not ring for a time already past today.
@@ -804,6 +811,7 @@ void help_menu() {
 		"Anywhere in the menus, press S to hear the date and time.",
 		"Today tells you the date, the season, the next holiday, and today's reminders.",
 		"Calendar: Left and Right move a day, Up and Down a week, Page Up and Page Down a month, Home goes to today. Enter opens a day: add a reminder there, play that holiday's game, or go to another date.",
+		"Google Calendar, in the main menu: merge your Google Calendar events into Holiday Season Fun. In Google Calendar on the web, open Settings, choose your calendar, then Integrate calendar, and copy the Secret address in iCal format. Then choose Paste my Google Calendar address. Your events show on the calendar and ring like reminders. It merges again when you sign in and every 30 minutes. Events deleted in Google go away here too. You can turn off the ringing, or choose how early they warn you. You can also merge a downloaded calendar file, and save your own reminders to a file that Google Calendar can import.",
 		"Holidays get a sparkly sound on the calendar, and days with reminders ring a small bell.",
 		"Add a reminder: choose the words, or type your own. Then pick the day, the time or all day, how often it repeats, and whether to warn you early.",
 		"When a reminder is due, a chime plays and the reminder is spoken. Choose Got it, or snooze it for 10 minutes or an hour.",
@@ -829,6 +837,7 @@ bool main_menu() {
 	string greet = c.hour < 12 ? "Good morning" : (c.hour < 17 ? "Good afternoon" : "Good evening");
 	say(greet + ", " + g_player.name + "! " + today_text(), false);
 	wait(300);
+	google_auto_sync(true);
 	while (true) {
 		menu@ m = make_menu("Main menu." + nav_hint());
 		m.intro_interrupt = false;
@@ -842,6 +851,7 @@ bool main_menu() {
 		m.add_item("Season games", "seasons");
 		m.add_item("Memory Match", "memory");
 		m.add_item("Holidays this year", "holidays");
+		m.add_item("Google Calendar: merge your events", "google");
 		m.add_item("Player: " + g_player.name + ". Progress, sign out, PIN", "player");
 		m.add_item("Settings", "settings");
 		m.add_item("How to use " + APP_NAME, "help");
@@ -864,6 +874,7 @@ bool main_menu() {
 		else if (ch == "seasons") seasons_menu();
 		else if (ch == "memory") memory_menu();
 		else if (ch == "holidays") holidays_menu();
+		else if (ch == "google") google_menu();
 		else if (ch == "player") {
 			if (player_menu()) return false;
 		} else if (ch == "settings") settings_menu();

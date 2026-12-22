@@ -1,0 +1,651 @@
+// Holiday Season Fun and Google Calendar.
+//
+// Merge: your Google Calendar events come into Holiday Season Fun. They show
+// on the calendar and ring like reminders. You paste your calendar's "secret
+// address in iCal format" once (Google Calendar settings, Integrate
+// calendar). No Google sign-in is needed. Holiday Season Fun checks it again
+// when you sign in and every 30 minutes while it is open. You can also merge
+// a calendar file (.ics) you downloaded.
+//
+// The other way: "Save my reminders for Google Calendar" writes a .ics file
+// that Google Calendar can import (Settings, Import and export).
+//
+// Google events are kept in reminders.txt like any reminder, so the Linux
+// helper rings them while the program is closed. google_ids.txt remembers
+// which reminder is which Google event, so a second merge updates events
+// instead of adding them twice, and removes events deleted in Google.
+// google.txt keeps the address and the choices.
+
+// last_rung far in the future: the event shows but never rings.
+const int64 GOOGLE_SILENT = 9000000000000;
+const int GOOGLE_DAYS_AHEAD = 120;   // repeating events are spelled out this far
+
+class GoogleSettings {
+	string url;
+	int early = 10;          // warn this many minutes before; -1 = Google's own alarm
+	bool ring = true;        // false: show events, never ring
+	bool auto_merge = true;        // merge at sign in and every 30 minutes
+	int64 last_sync = 0;     // abs minutes
+	string last_result;
+
+	string path() { return g_folder + "/google.txt"; }
+
+	void load() {
+		url = ""; early = 10; ring = true; auto_merge = true; last_sync = 0; last_result = "";
+		if (!file_exists(path())) return;
+		string[]@ lines = file_get_contents(path()).split("\n");
+		for (uint i = 0; i < lines.length(); i++) {
+			int eq = lines[i].find("=");
+			if (eq < 0) continue;
+			string k = lines[i].substr(0, eq);
+			string v = lines[i].substr(eq + 1).trim_whitespace();
+			if (k == "url") url = v;
+			else if (k == "early") early = parse_int(v);
+			else if (k == "ring") ring = v != "0";
+			else if (k == "auto") auto_merge = v != "0";
+			else if (k == "last_sync") last_sync = int64(parse_double(v));
+			else if (k == "last_result") last_result = v;
+		}
+	}
+
+	void save() {
+		string s = "url=" + url + "\nearly=" + early + "\nring=" + (ring ? 1 : 0) + "\nauto=" + (auto_merge ? 1 : 0) + "\nlast_sync=" + last_sync + "\nlast_result=" + last_result.replace("\n", " ", true) + "\n";
+		file_put_contents(path(), s);
+	}
+}
+
+GoogleSettings g_google;
+timer g_google_timer;
+
+// ---- Which reminder is which Google event ----
+
+class GoogleLink {
+	int id;          // reminder id; 0 means you deleted it here, so keep it away
+	string key;
+}
+
+GoogleLink@[] g_google_links;
+
+string google_links_path() { return g_folder + "/google_ids.txt"; }
+
+void load_google_links() {
+	g_google_links.resize(0);
+	if (!file_exists(google_links_path())) return;
+	string[]@ lines = file_get_contents(google_links_path()).split("\n");
+	for (uint i = 0; i < lines.length(); i++) {
+		string[]@ f = lines[i].split("\t");
+		if (f.length() < 2 || f[1].empty()) continue;
+		GoogleLink l;
+		l.id = parse_int(f[0]);
+		l.key = f[1];
+		g_google_links.insert_last(l);
+	}
+}
+
+void save_google_links() {
+	string s = "";
+	for (uint i = 0; i < g_google_links.length(); i++) s += g_google_links[i].id + "\t" + g_google_links[i].key + "\n";
+	file_put_contents(google_links_path(), s);
+}
+
+GoogleLink@ google_link_for_id(int id) {
+	if (id <= 0) return null;
+	for (uint i = 0; i < g_google_links.length(); i++) if (g_google_links[i].id == id) return g_google_links[i];
+	return null;
+}
+
+bool is_google_reminder(Reminder@ r) {
+	return @google_link_for_id(r.id) != null;
+}
+
+// Called when you delete a Google event here: the next merge leaves it out.
+void google_forget(Reminder@ r) {
+	GoogleLink@ l = google_link_for_id(r.id);
+	if (@l == null) return;
+	l.id = 0;
+	save_google_links();
+}
+
+// Called when you change a Google event here: it is yours now, and the next
+// merge will not change it back.
+void google_keep_as_mine(Reminder@ r) {
+	google_forget(r);
+}
+
+Reminder@ reminder_by_id(int id) {
+	for (uint i = 0; i < g_book.items.length(); i++) if (g_book.items[i].id == id) return g_book.items[i];
+	return null;
+}
+
+// ---- Reading a calendar file (iCalendar, .ics) ----
+
+class GEvent {
+	string uid;
+	string summary;
+	string status;
+	int dn = -1;
+	int minutes = -1;     // -1 all day
+	string rrule;
+	int[] exdates;
+	int recur_dn = -1;    // set on a changed copy of one repeat
+	int alarm = -1;       // minutes before, from Google's own reminder
+}
+
+// "\," and "\n" and friends in iCalendar text.
+string ics_unescape(const string&in s) {
+	string o = "";
+	for (uint i = 0; i < s.length(); i++) {
+		string c = s.substr(i, 1);
+		if (c == "\\" && i + 1 < s.length()) {
+			string n = s.substr(i + 1, 1);
+			i++;
+			if (n == "n" || n == "N") o += " ";
+			else o += n;
+		} else o += c;
+	}
+	return o.trim_whitespace();
+}
+
+int digits(const string&in s, uint at, uint n) {
+	if (at + n > s.length()) return -1;
+	string part = s.substr(at, n);
+	for (uint i = 0; i < part.length(); i++) {
+		string c = part.substr(i, 1);
+		if (c < "0" || c > "9") return -1;
+	}
+	return parse_int(part);
+}
+
+// Daylight saving time on a day, for converting Google's UTC times.
+// NVGT gives only today's offset, so this uses the usual rules: the United
+// States and Canada west of the Atlantic, Europe east of it.
+int local_offset_minutes(int dn) {
+	int now_off = TIMEZONE_OFFSET / 60;
+	if (TIMEZONE_DST_NAME.empty() || TIMEZONE_DST_NAME == TIMEZONE_STANDARD_NAME) return now_off;
+	int base = TIMEZONE_BASE_OFFSET / 60;
+	int y = dn_year(dn);
+	bool dst;
+	if (base <= -180 && base >= -600) dst = dn >= nth_weekday(y, 3, 0, 2) && dn < nth_weekday(y, 11, 0, 1);
+	else if (base >= -60 && base <= 180) dst = dn >= nth_weekday(y, 3, 0, -1) && dn < nth_weekday(y, 10, 0, -1);
+	else return now_off;
+	return base + (dst ? 60 : 0);
+}
+
+// 20261225, 20261225T100000 or 20261225T150000Z. Gives the local day and
+// time (minutes -1 for a whole day). False if it is not a date.
+bool ics_date(const string&in v, int &out dn, int &out minutes) {
+	dn = -1;
+	minutes = -1;
+	int y = digits(v, 0, 4);
+	int m = digits(v, 4, 2);
+	int d = digits(v, 6, 2);
+	if (y < 1900 || m < 1 || m > 12 || d < 1 || d > days_in_month(y, m)) return false;
+	dn = day_number(y, m, d);
+	if (v.length() < 13 || v.substr(8, 1) != "T") return true;
+	int h = digits(v, 9, 2);
+	int mi = digits(v, 11, 2);
+	if (h < 0 || h > 23 || mi < 0 || mi > 59) return true;
+	minutes = h * 60 + mi;
+	if (v.substr(v.length() - 1) == "Z") {
+		int64 t = abs_minutes(dn, minutes) + local_offset_minutes(dn);
+		dn = int(t / 1440);
+		minutes = int(t - int64(dn) * 1440);
+	}
+	return true;
+}
+
+// -PT10M, -PT1H, -P1D, -P1DT2H, PT0S: minutes before the start.
+int ics_trigger(const string&in v) {
+	if (v.find("P") < 0) return -1;
+	bool before = v.substr(0, 1) == "-";
+	int total = 0;
+	int num = 0;
+	bool in_time = false;
+	for (uint i = 0; i < v.length(); i++) {
+		string c = v.substr(i, 1);
+		if (c >= "0" && c <= "9") num = num * 10 + parse_int(c);
+		else {
+			if (c == "T") in_time = true;
+			else if (c == "W") total += num * 7 * 1440;
+			else if (c == "D") total += num * 1440;
+			else if (c == "H") total += num * 60;
+			else if (c == "M" && in_time) total += num;
+			num = 0;
+		}
+	}
+	if (!before) return 0;
+	return total;
+}
+
+GEvent@[] parse_ics(const string&in text) {
+	GEvent@[] events;
+	string t = text.replace("\r\n", "\n", true).replace("\r", "\n", true);
+	t = t.replace("\n ", "", true).replace("\n\t", "", true);
+	string[]@ lines = t.split("\n");
+	GEvent@ ev = null;
+	bool in_alarm = false;
+	bool in_other = false;   // VTIMEZONE and others inside an event: skip
+	for (uint i = 0; i < lines.length(); i++) {
+		string line = lines[i];
+		int colon = line.find(":");
+		if (colon < 0) continue;
+		string head = line.substr(0, colon);
+		string value = line.substr(colon + 1);
+		string name = head;
+		int semi = head.find(";");
+		if (semi >= 0) name = head.substr(0, semi);
+		name = name.upper();
+		if (name == "BEGIN") {
+			string what = value.trim_whitespace().upper();
+			if (what == "VEVENT") { GEvent e; @ev = e; in_alarm = false; in_other = false; }
+			else if (what == "VALARM" && @ev != null) in_alarm = true;
+			else if (@ev != null) in_other = true;
+			continue;
+		}
+		if (name == "END") {
+			string what = value.trim_whitespace().upper();
+			if (what == "VEVENT" && @ev != null) {
+				if (ev.dn >= 0) events.insert_last(ev);
+				@ev = null;
+			} else if (what == "VALARM") in_alarm = false;
+			else in_other = false;
+			continue;
+		}
+		if (@ev == null || in_other) continue;
+		if (in_alarm) {
+			if (name == "TRIGGER" && head.upper().find("VALUE=DATE-TIME") < 0) {
+				int a = ics_trigger(value.trim_whitespace());
+				if (a >= 0 && (ev.alarm < 0 || a > ev.alarm)) ev.alarm = a;
+			}
+			continue;
+		}
+		if (name == "UID") ev.uid = value.trim_whitespace();
+		else if (name == "SUMMARY") ev.summary = ics_unescape(value);
+		else if (name == "STATUS") ev.status = value.trim_whitespace().upper();
+		else if (name == "RRULE") ev.rrule = value.trim_whitespace().upper();
+		else if (name == "DTSTART") {
+			int dn, mi;
+			if (ics_date(value.trim_whitespace(), dn, mi)) { ev.dn = dn; ev.minutes = mi; }
+		} else if (name == "RECURRENCE-ID") {
+			int dn, mi;
+			if (ics_date(value.trim_whitespace(), dn, mi)) ev.recur_dn = dn;
+		} else if (name == "EXDATE") {
+			string[]@ vs = value.split(",");
+			for (uint k = 0; k < vs.length(); k++) {
+				int dn, mi;
+				if (ics_date(vs[k].trim_whitespace(), dn, mi)) ev.exdates.insert_last(dn);
+			}
+		}
+	}
+	return events;
+}
+
+// ---- Repeating events ----
+
+class RRule {
+	string freq;
+	int interval = 1;
+	int count = 0;
+	int until = -1;
+	string[] byday;
+	int[] bymonthday;
+	int[] bymonth;
+	bool other = false;   // something we do not understand; spell it out anyway
+}
+
+RRule@ parse_rrule(const string&in s) {
+	RRule r;
+	string[]@ parts = s.split(";");
+	for (uint i = 0; i < parts.length(); i++) {
+		int eq = parts[i].find("=");
+		if (eq < 0) continue;
+		string k = parts[i].substr(0, eq);
+		string v = parts[i].substr(eq + 1);
+		if (k == "FREQ") r.freq = v;
+		else if (k == "INTERVAL") { r.interval = parse_int(v); if (r.interval < 1) r.interval = 1; }
+		else if (k == "COUNT") r.count = parse_int(v);
+		else if (k == "UNTIL") { int dn, mi; if (ics_date(v, dn, mi)) r.until = dn; }
+		else if (k == "BYDAY") r.byday = v.split(",");
+		else if (k == "BYMONTHDAY") { string[]@ a = v.split(","); for (uint j = 0; j < a.length(); j++) r.bymonthday.insert_last(parse_int(a[j])); }
+		else if (k == "BYMONTH") { string[]@ a = v.split(","); for (uint j = 0; j < a.length(); j++) r.bymonth.insert_last(parse_int(a[j])); }
+		else if (k != "WKST") r.other = true;
+	}
+	return r;
+}
+
+string[] ics_days = {"SU", "MO", "TU", "WE", "TH", "FR", "SA"};
+
+// "2TU" gives weekday 2 and n 2; "FR" gives 5 and 0; "-1SU" gives 0 and -1.
+bool split_byday(const string&in s, int &out wd, int &out n) {
+	wd = -1;
+	n = 0;
+	if (s.length() < 2) return false;
+	wd = ics_days.find(s.substr(s.length() - 2));
+	if (s.length() > 2) n = parse_int(s.substr(0, s.length() - 2));
+	return wd >= 0;
+}
+
+bool byday_matches(RRule@ r, int dn, bool ordinals_in_month) {
+	int y, m, d;
+	civil_from_days(dn, y, m, d);
+	for (uint i = 0; i < r.byday.length(); i++) {
+		int wd, n;
+		if (!split_byday(r.byday[i], wd, n)) continue;
+		if (n != 0 && ordinals_in_month) {
+			if (nth_weekday(y, m, wd, n) == dn) return true;
+		} else if (weekday_of(dn) == wd) return true;
+	}
+	return false;
+}
+
+bool monthday_matches(RRule@ r, int dn) {
+	int y, m, d;
+	civil_from_days(dn, y, m, d);
+	for (uint i = 0; i < r.bymonthday.length(); i++) {
+		int want = r.bymonthday[i];
+		if (want < 0) want = days_in_month(y, m) + 1 + want;
+		if (d == want) return true;
+	}
+	return false;
+}
+
+int week_start(int dn) { return dn - (weekday_of(dn) + 6) % 7; }
+
+// Does a repeating event that starts on start happen on dn?
+bool rrule_on(RRule@ r, int start, int dn) {
+	if (dn < start) return false;
+	int sy, sm, sd, y, m, d;
+	civil_from_days(start, sy, sm, sd);
+	civil_from_days(dn, y, m, d);
+	if (r.freq == "DAILY") {
+		if ((dn - start) % r.interval != 0) return false;
+		if (r.byday.length() > 0 && !byday_matches(r, dn, false)) return false;
+		if (r.bymonth.length() > 0 && r.bymonth.find(m) < 0) return false;
+		return true;
+	}
+	if (r.freq == "WEEKLY") {
+		if (((week_start(dn) - week_start(start)) / 7) % r.interval != 0) return false;
+		if (r.byday.length() > 0) return byday_matches(r, dn, false);
+		return weekday_of(dn) == weekday_of(start);
+	}
+	if (r.freq == "MONTHLY") {
+		if (((y - sy) * 12 + (m - sm)) % r.interval != 0) return false;
+		if (r.byday.length() > 0) return byday_matches(r, dn, true);
+		if (r.bymonthday.length() > 0) return monthday_matches(r, dn);
+		return d == (sd > days_in_month(y, m) ? -1 : sd);
+	}
+	if (r.freq == "YEARLY") {
+		if ((y - sy) % r.interval != 0) return false;
+		if (r.bymonth.length() > 0) { if (r.bymonth.find(m) < 0) return false; }
+		else if (m != sm) return false;
+		if (r.byday.length() > 0) return byday_matches(r, dn, true);
+		if (r.bymonthday.length() > 0) return monthday_matches(r, dn);
+		return d == sd;
+	}
+	return false;
+}
+
+// Can a Holiday Season Fun repeat say this exactly? Then it stays one
+// repeating reminder. Otherwise each time is spelled out.
+int simple_repeat(RRule@ r, GEvent@ e, bool has_changes) {
+	if (r.other || r.interval != 1 || r.count > 0 || r.until >= 0 || has_changes) return -1;
+	if (r.bymonth.length() > 1) return -1;
+	int sy, sm, sd;
+	civil_from_days(e.dn, sy, sm, sd);
+	bool byday_is_start = r.byday.length() == 0 || (r.byday.length() == 1 && r.byday[0] == ics_days[weekday_of(e.dn)]);
+	bool monthday_is_start = r.bymonthday.length() == 0 || (r.bymonthday.length() == 1 && r.bymonthday[0] == sd);
+	if (r.freq == "DAILY" && r.byday.length() == 0 && r.bymonth.length() == 0 && r.bymonthday.length() == 0) return REPEAT_DAILY;
+	if (r.freq == "WEEKLY" && byday_is_start && r.bymonthday.length() == 0 && r.bymonth.length() == 0) return REPEAT_WEEKLY;
+	if (r.freq == "MONTHLY" && r.byday.length() == 0 && monthday_is_start && r.bymonth.length() == 0 && sd <= 28) return REPEAT_MONTHLY;
+	if (r.freq == "YEARLY" && r.byday.length() == 0 && monthday_is_start && (r.bymonth.length() == 0 || r.bymonth[0] == sm)) return REPEAT_YEARLY;
+	return -1;
+}
+
+// ---- Merging ----
+
+class Wanted {
+	string key;
+	string text;
+	int dn;
+	int minutes;
+	int repeat;
+	int alarm;
+}
+
+// What the calendar says should be in Holiday Season Fun.
+Wanted@[] wanted_from(GEvent@[]@ events) {
+	Wanted@[] list;
+	int today = today_dn();
+	int horizon = today + GOOGLE_DAYS_AHEAD;
+	// Changed copies of single repeats: their day is left out of the series.
+	dictionary changed;
+	for (uint i = 0; i < events.length(); i++) {
+		if (events[i].recur_dn < 0) continue;
+		string k = events[i].uid;
+		int[]@ days;
+		if (changed.exists(k)) @days = cast<int[]@>(changed[k]);
+		else { int[] fresh; @days = fresh; changed.set(k, @days); }
+		days.insert_last(events[i].recur_dn);
+	}
+	for (uint i = 0; i < events.length(); i++) {
+		GEvent@ e = events[i];
+		if (e.status == "CANCELLED") continue;
+		string text = e.summary.empty() ? "Google Calendar event" : e.summary;
+		string uid = e.uid.empty() ? text + "@" + e.dn : e.uid;
+		if (e.recur_dn >= 0) uid += "#" + e.recur_dn;
+		if (e.rrule.empty() || e.recur_dn >= 0) {
+			if (e.dn < today - 1 || e.dn > horizon + 365) continue;
+			Wanted w;
+			w.key = uid; w.text = text; w.dn = e.dn; w.minutes = e.minutes; w.repeat = REPEAT_ONCE; w.alarm = e.alarm;
+			list.insert_last(w);
+			continue;
+		}
+		RRule@ r = parse_rrule(e.rrule);
+		int[] skip = e.exdates;
+		if (changed.exists(e.uid)) {
+			int[]@ more = cast<int[]@>(changed[e.uid]);
+			for (uint k = 0; k < more.length(); k++) skip.insert_last(more[k]);
+		}
+		bool future_skips = false;
+		for (uint k = 0; k < skip.length(); k++) if (skip[k] >= today - 1) future_skips = true;
+		int simple = simple_repeat(r, e, future_skips);
+		if (simple >= 0) {
+			Wanted w;
+			w.key = uid; w.text = text; w.dn = e.dn; w.minutes = e.minutes; w.repeat = simple; w.alarm = e.alarm;
+			list.insert_last(w);
+			continue;
+		}
+		// Spell out each time from yesterday to the horizon.
+		int n = 0;
+		int last = horizon;
+		if (r.until >= 0 && r.until < last) last = r.until;
+		for (int dn = e.dn; dn <= last; dn++) {
+			if (!rrule_on(r, e.dn, dn) && dn != e.dn) continue;
+			n++;
+			if (r.count > 0 && n > r.count) break;
+			if (dn < today - 1 || skip.find(dn) >= 0) continue;
+			Wanted w;
+			w.key = uid + "|" + dn; w.text = text; w.dn = dn; w.minutes = e.minutes; w.repeat = REPEAT_ONCE; w.alarm = e.alarm;
+			list.insert_last(w);
+		}
+	}
+	return list;
+}
+
+int nearest_early(int minutes) {
+	int best = 0;
+	for (uint i = 0; i < early_choices.length(); i++) {
+		if (early_choices[i] <= minutes) best = early_choices[i];
+	}
+	return best;
+}
+
+// Do not ring for a time already past.
+void skip_past(Reminder@ r) {
+	r.last_rung = 0;
+	r.snooze_until = 0;
+	if (!g_google.ring) { r.last_rung = GOOGLE_SILENT; return; }
+	int today = today_dn();
+	for (int k = -1; k <= 0; k++) {
+		if (!r.on_day(today + k)) continue;
+		int64 occ = abs_minutes(today + k, r.ring_minutes());
+		if (occ <= abs_now()) r.last_rung = occ;
+	}
+}
+
+// Brings the events into the reminder book. Gives a sentence saying what
+// changed.
+// source "url": the Google address; events gone from it are removed.
+// source "file": a calendar file; added once, never removed by a merge.
+// source "none": removes every Google event (stop merging).
+string merge_events(GEvent@[]@ events, const string&in source) {
+	load_google_links();
+	Wanted@[]@ want = wanted_from(events);
+	string prefix = source == "file" ? "file:" : "";
+	for (uint i = 0; i < want.length(); i++) want[i].key = prefix + want[i].key;
+	dictionary wanted_keys;
+	int added = 0, changed = 0, removed = 0;
+	for (uint i = 0; i < want.length(); i++) {
+		Wanted@ w = want[i];
+		wanted_keys.set(w.key, true);
+		GoogleLink@ link = null;
+		for (uint k = 0; k < g_google_links.length(); k++) {
+			if (g_google_links[k].key == w.key) { @link = g_google_links[k]; break; }
+		}
+		if (@link != null && link.id == 0) continue;   // you deleted it here
+		Reminder@ r = (@link == null) ? null : reminder_by_id(link.id);
+		if (@r == null) {
+			Reminder fresh;
+			fresh.text = w.text;
+			fresh.start_dn = w.dn;
+			fresh.minutes = w.minutes;
+			fresh.repeat = w.repeat;
+			if (g_google.early >= 0) fresh.early = g_google.early;
+			else fresh.early = w.alarm >= 0 ? nearest_early(w.alarm) : 0;
+			if (fresh.all_day() && fresh.early > 0 && fresh.early < 1440 && g_google.early >= 0) fresh.early = 0;
+			fresh.id = g_book.next_id();
+			skip_past(fresh);
+			g_book.items.insert_last(fresh);
+			if (@link == null) {
+				GoogleLink l;
+				l.key = w.key;
+				g_google_links.insert_last(l);
+				@link = l;
+			}
+			link.id = fresh.id;
+			added++;
+			continue;
+		}
+		bool silent_now = r.last_rung == GOOGLE_SILENT;
+		if (r.text != w.text || r.start_dn != w.dn || r.minutes != w.minutes || r.repeat != w.repeat || silent_now == g_google.ring) {
+			r.text = w.text;
+			r.start_dn = w.dn;
+			r.minutes = w.minutes;
+			r.repeat = w.repeat;
+			skip_past(r);
+			changed++;
+		}
+	}
+	if (source != "file") {
+		for (int k = int(g_google_links.length()) - 1; k >= 0; k--) {
+			GoogleLink@ l = g_google_links[k];
+			if (wanted_keys.exists(l.key)) continue;
+			if (source == "url" && l.key.substr(0, 5) == "file:") continue;
+			Reminder@ r = reminder_by_id(l.id);
+			if (@r != null) {
+				for (uint j = 0; j < g_book.items.length(); j++) {
+					if (g_book.items[j] is r) { g_book.items.remove_at(j); break; }
+				}
+				removed++;
+			}
+			g_google_links.remove_at(k);
+		}
+	}
+	g_book.save();
+	save_google_links();
+	int total = 0;
+	for (uint k = 0; k < g_google_links.length(); k++) if (g_google_links[k].id > 0) total++;
+	string s = added + " new, " + changed + " changed, " + removed + " removed. " + total + (total == 1 ? " Google event" : " Google events") + " in your calendar.";
+	return s;
+}
+
+// Google gives a webcal:// or https:// address.
+string clean_url(const string&in u) {
+	string s = u.trim_whitespace();
+	if (s.substr(0, 9).lower() == "webcal://") s = "https://" + s.substr(9);
+	return s;
+}
+
+// Fetches the calendar and merges it. Returns what happened, or why not.
+string google_sync_now(bool &out ok) {
+	ok = false;
+	if (g_google.url.empty()) return "No Google Calendar address yet.";
+	http_response resp;
+	string body = url_get(clean_url(g_google.url), resp);
+	if (resp.status != 200 || body.find("BEGIN:VCALENDAR") < 0) {
+		string why = resp.status == 404 || resp.status == 403 ? "Google did not know that address. It may have been reset; copy the secret address again." : (resp.status == 0 ? "Could not reach Google. Check the internet." : "Google answered with error " + resp.status + ".");
+		g_google.last_result = "Merge failed. " + why;
+		g_google.save();
+		return g_google.last_result;
+	}
+	GEvent@[]@ events = parse_ics(body);
+	string s = merge_events(events, "url");
+	ok = true;
+	g_google.last_sync = abs_now();
+	g_google.last_result = s;
+	g_google.save();
+	return "Merged with Google Calendar. " + s;
+}
+
+// ---- Saving reminders for Google Calendar to import ----
+
+string two(int n) { return (n < 10 ? "0" : "") + n; }
+
+string ics_day(int dn) {
+	int y, m, d;
+	civil_from_days(dn, y, m, d);
+	return y + two(m) + two(d);
+}
+
+string ics_escape(const string&in s) {
+	return s.replace("\\", "\\\\", true).replace(";", "\\;", true).replace(",", "\\,", true);
+}
+
+// Writes your own reminders (not the ones that came from Google) to a file.
+// Returns the file's path, or "" if there was nothing to save.
+string export_reminders(const string&in path, const string&in who, int &out count) {
+	count = 0;
+	load_google_links();
+	string[] freq = {"", "DAILY", "WEEKLY", "MONTHLY", "YEARLY"};
+	string s = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Sona Groop//Holiday Season Fun//EN\r\nCALSCALE:GREGORIAN\r\n";
+	calendar c;
+	string stamp = c.year + two(c.month) + two(c.day) + "T" + two(c.hour) + two(c.minute) + "00";
+	for (uint i = 0; i < g_book.items.length(); i++) {
+		Reminder@ r = g_book.items[i];
+		if (is_google_reminder(r)) continue;
+		s += "BEGIN:VEVENT\r\n";
+		s += "UID:hsf-" + who + "-" + r.id + "@holiday-season-fun\r\n";
+		s += "DTSTAMP:" + stamp + "\r\n";
+		if (r.all_day()) {
+			s += "DTSTART;VALUE=DATE:" + ics_day(r.start_dn) + "\r\n";
+			s += "DTEND;VALUE=DATE:" + ics_day(r.start_dn + 1) + "\r\n";
+		} else {
+			string t = "T" + two(r.minutes / 60) + two(r.minutes % 60) + "00";
+			s += "DTSTART:" + ics_day(r.start_dn) + t + "\r\n";
+			int end_m = r.minutes + 30;
+			int end_dn = r.start_dn;
+			if (end_m >= 1440) { end_m -= 1440; end_dn++; }
+			s += "DTEND:" + ics_day(end_dn) + "T" + two(end_m / 60) + two(end_m % 60) + "00\r\n";
+		}
+		if (r.repeat != REPEAT_ONCE) s += "RRULE:FREQ=" + freq[r.repeat] + "\r\n";
+		s += "SUMMARY:" + ics_escape(r.text) + "\r\n";
+		s += "BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:" + ics_escape(r.text) + "\r\nTRIGGER:-PT" + r.early + "M\r\nEND:VALARM\r\n";
+		s += "END:VEVENT\r\n";
+		count++;
+	}
+	s += "END:VCALENDAR\r\n";
+	if (count == 0) return "";
+	if (!file_put_contents(path, s)) return "";
+	return path;
+}
+

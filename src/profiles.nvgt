@@ -73,6 +73,8 @@ void use_player(Player@ p) {
 	sound_master_volume = float(g_volume);
 	file_put_contents(last_player_path(), p.name);
 	g_progress.load();
+	g_google.load();
+	g_google_timer.restart();
 }
 
 // A simple typing field. Letters are spoken as you type (stars for a
@@ -87,6 +89,16 @@ string ask_text(const string&in prompt, const string&in current = "", bool secre
 		wait(5);
 		touch_release_simulated_keys();
 		string ch = get_characters();
+		// Control V pastes.
+		if (key_pressed(KEY_V) && (key_down(KEY_LCTRL) || key_down(KEY_RCTRL))) {
+			string clip = clipboard_get_text().replace("\r", "", true).replace("\n", " ", true);
+			ch = "";
+			if (clip.empty()) say("Nothing to paste.", true);
+			else {
+				text += clip;
+				say(secret ? "Pasted." : "Pasted: " + clip, true);
+			}
+		}
 		if (!ch.empty()) {
 			text += ch;
 			say(secret ? "star" : (ch == " " ? "space" : ch), true);

@@ -1,0 +1,201 @@
+// Holiday Season Fun: the Google Calendar menu. The merging itself is in
+// google_calendar.nvgt.
+
+// At sign in and every 30 minutes (not during games).
+void google_auto_sync(bool at_sign_in) {
+	if (g_google.url.empty() || !g_google.auto_merge) return;
+	if (!at_sign_in && g_google_timer.elapsed < 30 * 60 * 1000) return;
+	g_google_timer.restart();
+	bool ok;
+	string s = google_sync_now(ok);
+	if (at_sign_in && !ok) say(s, false);
+}
+
+// ---- Calendar files on this computer ----
+
+string[] ics_folders() {
+	string home = DIRECTORY_HOME;
+	string[] f = {home + "Downloads", home + "Desktop", home + "Documents", home};
+	return f;
+}
+
+string export_folder() {
+	string home = DIRECTORY_HOME;
+	if (directory_exists(home + "Desktop")) return home + "Desktop";
+	if (directory_exists(home + "Documents")) return home + "Documents";
+	return g_folder;
+}
+
+// ---- The Google Calendar menu ----
+
+string google_status() {
+	if (g_google.url.empty()) return "Not merged with Google Calendar yet.";
+	string s = "Merging with Google Calendar.";
+	if (g_google.last_sync > 0) {
+		int dn = int(g_google.last_sync / 1440);
+		s += " Last merge " + relative_days(dn, today_dn()) + " at " + time_text(int(g_google.last_sync % 1440)) + ".";
+	}
+	if (!g_google.last_result.empty()) s += " " + g_google.last_result;
+	return s;
+}
+
+string google_how_to = "To get your Google Calendar address: on a computer, open calendar.google.com in a web browser. Open Settings, then under Settings for my calendars choose your calendar, then Integrate calendar. Copy the Secret address in iCal format. It ends in basic.ics. Keep it private, it lets anyone read your calendar. Then come back here, choose Paste my Google Calendar address. If you copied it, Holiday Season Fun uses it right away. On a computer you can also press Control V.";
+
+// Uses the address you copied, if there is one; otherwise asks you to
+// paste or type it.
+bool ask_google_url() {
+	string u = clean_url(clipboard_get_text());
+	bool copied = u.substr(0, 8).lower() == "https://" && u.find(".ics") >= 0;
+	if (copied) {
+		menu@ m = make_menu("You copied a calendar address. Use it?" + nav_hint());
+		m.add_item("Yes, use the address I copied", "yes");
+		m.add_item("No, I will paste or type it", "no");
+		string c = run_menu(m);
+		if (c == "") return false;
+		if (c != "yes") copied = false;
+	}
+	if (!copied) {
+		if (system_is_mobile) {
+			say("Copy the secret address first, then choose this again. " + google_how_to, true);
+			wait(1000);
+			return false;
+		}
+		u = ask_text("Paste your Google Calendar secret address in iCal format with Control V.", g_google.url);
+	}
+	if (u.empty()) return false;
+	u = clean_url(u);
+	if (u.substr(0, 8).lower() != "https://" && u.substr(0, 7).lower() != "http://") {
+		say("That does not look like a web address. It should start with https and end with basic.ics.", true);
+		wait(2500);
+		return false;
+	}
+	g_google.url = u;
+	g_google.save();
+	return true;
+}
+
+void google_menu() {
+	g_google.load();
+	while (true) {
+		menu@ m = make_menu("Google Calendar. " + google_status() + nav_hint());
+		if (g_google.url.empty()) {
+			m.add_item("Paste my Google Calendar address", "url");
+			m.add_item("How to get the address", "how");
+		} else {
+			m.add_item("Merge now", "sync");
+			m.add_item("Change the Google Calendar address", "url");
+		}
+		if (!system_is_mobile) m.add_item("Merge a calendar file (.ics) from Downloads or Desktop", "file");
+		if (!g_google.url.empty()) {
+			m.add_item("Merge by itself at sign in and every 30 minutes: " + (g_google.auto_merge ? "on" : "off"), "auto");
+			m.add_item("Google events ring: " + (g_google.ring ? "yes" : "no, just show them on the calendar"), "ring");
+			m.add_item("New Google events warn: " + (g_google.early < 0 ? "as set in Google Calendar" : early_name(g_google.early)), "early");
+		}
+		if (!system_is_mobile) m.add_item("Save my reminders for Google Calendar to import", "export");
+		if (!g_google.url.empty()) {
+			m.add_item("How to get the address", "how");
+			m.add_item("Stop merging and remove the Google events", "stop");
+		}
+		m.add_item("Go back", "back");
+		string c = run_menu(m);
+		if (c == "" || c == "back") return;
+		if (c == "how") {
+			say(google_how_to, true);
+			m.automatic_intro = false;
+			wait(500);
+		} else if (c == "url") {
+			if (ask_google_url()) {
+				say("Merging. Please wait.", true);
+				bool ok;
+				string s = google_sync_now(ok);
+				sfx(ok ? "saved" : "menu_edge");
+				say(s, true);
+				wait(1500);
+			}
+		} else if (c == "sync") {
+			say("Merging. Please wait.", true);
+			bool ok;
+			string s = google_sync_now(ok);
+			sfx(ok ? "saved" : "menu_edge");
+			say(s, true);
+			wait(1500);
+		} else if (c == "file") google_file_menu();
+		else if (c == "auto") { g_google.auto_merge = !g_google.auto_merge; g_google.save(); sfx("saved"); }
+		else if (c == "ring") {
+			g_google.ring = !g_google.ring;
+			g_google.save();
+			// Apply it to the events already here.
+			load_google_links();
+			for (uint i = 0; i < g_google_links.length(); i++) {
+				Reminder@ r = reminder_by_id(g_google_links[i].id);
+				if (@r != null) skip_past(r);
+			}
+			g_book.save();
+			sfx("saved");
+		} else if (c == "early") {
+			menu@ e = make_menu("How early should new Google events warn you?" + nav_hint());
+			e.add_item("As set in Google Calendar", "-1");
+			for (uint i = 0; i < early_choices.length(); i++) e.add_item(early_name(early_choices[i]), "" + early_choices[i]);
+			string ec = run_menu(e);
+			if (ec != "") { g_google.early = parse_int(ec); g_google.save(); sfx("saved"); }
+		} else if (c == "export") {
+			int n;
+			string p = export_reminders(export_folder() + "/holiday-season-fun-reminders.ics", safe_name(g_player.name), n);
+			if (p.empty()) say("You have no reminders of your own to save yet.", true);
+			else {
+				sfx("saved");
+				say("Saved " + n + (n == 1 ? " reminder" : " reminders") + " to " + p + ". In Google Calendar on the web, open Settings, Import and export, and import this file.", true);
+			}
+			m.automatic_intro = false;
+			wait(500);
+		} else if (c == "stop") {
+			menu@ y = make_menu("Stop merging, and remove the Google events from Holiday Season Fun? Your Google Calendar itself is not changed.");
+			y.add_item("No, keep merging", "no");
+			y.add_item("Yes, stop and remove them", "yes");
+			if (run_menu(y) == "yes") {
+				GEvent@[] none;
+				merge_events(none, "none");
+				g_google.url = "";
+				g_google.last_sync = 0;
+				g_google.last_result = "";
+				g_google.save();
+				if (file_exists(google_links_path())) file_delete(google_links_path());
+				sfx("deleted");
+				say("Stopped. The Google events are gone from Holiday Season Fun.", true);
+				wait(800);
+			}
+		}
+	}
+}
+
+void google_file_menu() {
+	string[] paths;
+	string[] names;
+	string[]@ folders = ics_folders();
+	for (uint f = 0; f < folders.length(); f++) {
+		if (!directory_exists(folders[f])) continue;
+		string[]@ found = find_files(folders[f] + "/*.ics");
+		for (uint i = 0; i < found.length(); i++) {
+			string p = folders[f] + "/" + found[i];
+			if (paths.find(p) >= 0) continue;
+			paths.insert_last(p);
+			names.insert_last(found[i] + ", in " + (f < 3 ? folders[f].substr(folders[f].find_last("/") + 1) : "your home folder"));
+		}
+	}
+	menu@ m = make_menu((paths.length() == 0 ? "I found no calendar files. In Google Calendar on the web, Settings, Import and export, choose Export. Unzip the download, then come back." : "Which calendar file? Its events are added once. They do not update by themselves.") + nav_hint());
+	for (uint i = 0; i < paths.length(); i++) m.add_item(names[i], "" + i);
+	m.add_item("Go back", "back");
+	string c = run_menu(m);
+	if (c == "" || c == "back") return;
+	string text = file_get_contents(paths[parse_int(c)]);
+	if (text.find("BEGIN:VCALENDAR") < 0) {
+		say("That file is not a calendar.", true);
+		wait(1200);
+		return;
+	}
+	g_google.load();
+	string s = merge_events(parse_ics(text), "file");
+	sfx("saved");
+	say("Merged the file. " + s, true);
+	wait(1500);
+}

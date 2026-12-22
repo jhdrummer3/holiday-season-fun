@@ -1,0 +1,164 @@
+// Checks reading Google Calendar files and merging them into reminders.
+// Run: nvgt tests/test_google.nvgt
+#include "../src/dates.nvgt"
+#include "../src/reminders.nvgt"
+#include "../src/google_calendar.nvgt"
+string g_folder;
+ReminderBook g_book;
+int fails = 0;
+int checks = 0;
+void check(bool ok, const string&in what) {
+	checks++;
+	if (!ok) { fails++; println("FAIL: " + what); }
+}
+
+Reminder@ find_text(const string&in t) {
+	for (uint i = 0; i < g_book.items.length(); i++) if (g_book.items[i].text == t) return g_book.items[i];
+	return null;
+}
+int count_text(const string&in t) {
+	int n = 0;
+	for (uint i = 0; i < g_book.items.length(); i++) if (g_book.items[i].text == t) n++;
+	return n;
+}
+
+string ev(const string&in uid, const string&in lines) {
+	return "BEGIN:VEVENT\r\nUID:" + uid + "\r\n" + lines + "END:VEVENT\r\n";
+}
+
+void main() {
+	g_folder = "/tmp/hsf_google_test";
+	if (directory_exists(g_folder)) {
+		string[]@ old = find_files(g_folder + "/*");
+		for (uint i = 0; i < old.length(); i++) file_delete(g_folder + "/" + old[i]);
+	} else directory_create(g_folder);
+	g_book.folder = g_folder;
+	g_book.heart_folder = g_folder;
+	g_book.load();
+
+	// Small pieces.
+	check(ics_trigger("-PT10M") == 10, "trigger 10 minutes");
+	check(ics_trigger("-PT1H") == 60, "trigger 1 hour");
+	check(ics_trigger("-P1D") == 1440, "trigger 1 day");
+	check(ics_trigger("-P1DT2H") == 1560, "trigger 1 day 2 hours");
+	check(ics_trigger("PT0S") == 0, "trigger at the time");
+	check(ics_unescape("Lunch\\, Bob\\nand Sue") == "Lunch, Bob and Sue", "unescape");
+	int dn, mi;
+	check(ics_date("20261225", dn, mi) && dn == day_number(2026, 12, 25) && mi == -1, "all-day date");
+	check(ics_date("20261225T093000", dn, mi) && dn == day_number(2026, 12, 25) && mi == 570, "local time");
+	ics_date("20261225T120000Z", dn, mi);
+	int off = local_offset_minutes(day_number(2026, 12, 25));
+	check(int64(dn) * 1440 + mi == abs_minutes(day_number(2026, 12, 25), 720) + off, "UTC time moved to local");
+	check(nearest_early(45) == 30 && nearest_early(10) == 10 && nearest_early(3000) == 1440, "nearest early");
+
+	int t = today_dn();
+	string ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\n";
+	ics += ev("one@google.com", "DTSTART:" + ics_day(t + 2) + "T150000\r\nSUMMARY:Dentist\\, Dr. Lee\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT30M\r\nEND:VALARM\r\n");
+	ics += ev("allday@google.com", "DTSTART;VALUE=DATE:" + ics_day(t + 3) + "\r\nDTEND;VALUE=DATE:" + ics_day(t + 4) + "\r\nSUMMARY:Grandma visits and stays for a really long time so this line \r\n has to fold\r\n");
+	ics += ev("weekly@google.com", "DTSTART;TZID=America/Chicago:" + ics_day(t - 14) + "T190000\r\nRRULE:FREQ=WEEKLY\r\nSUMMARY:Band practice\r\n");
+	ics += ev("mwf@google.com", "DTSTART:" + ics_day(t) + "T080000\r\nRRULE:FREQ=WEEKLY;BYDAY=MO,WE,FR\r\nSUMMARY:Walk\r\n");
+	ics += ev("count@google.com", "DTSTART:" + ics_day(t) + "T200000\r\nRRULE:FREQ=DAILY;COUNT=3\r\nSUMMARY:Pills\r\n");
+	ics += ev("ex@google.com", "DTSTART:" + ics_day(t) + "T100000\r\nRRULE:FREQ=DAILY;UNTIL=" + ics_day(t + 4) + "T235959Z\r\nEXDATE:" + ics_day(t + 1) + "T100000\r\nSUMMARY:Class\r\n");
+	ics += ev("ex@google.com", "RECURRENCE-ID:" + ics_day(t + 2) + "T100000\r\nDTSTART:" + ics_day(t + 2) + "T140000\r\nSUMMARY:Class moved\r\n");
+	ics += ev("gone@google.com", "DTSTART:" + ics_day(t + 5) + "T100000\r\nSTATUS:CANCELLED\r\nSUMMARY:Cancelled thing\r\n");
+	ics += ev("old@google.com", "DTSTART:" + ics_day(t - 30) + "T100000\r\nSUMMARY:Long ago\r\n");
+	ics += ev("tue@google.com", "DTSTART:" + ics_day(nth_weekday(dn_year(t), dn_month(t), 2, 2)) + "T180000\r\nRRULE:FREQ=MONTHLY;BYDAY=2TU\r\nSUMMARY:Club\r\n");
+	ics += "BEGIN:VTIMEZONE\r\nTZID:America/Chicago\r\nBEGIN:STANDARD\r\nDTSTART:19701101T020000\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\nEND:VCALENDAR\r\n";
+
+	GEvent@[]@ evs = parse_ics(ics);
+	check(evs.length() == 10, "10 events read, got " + evs.length());
+	g_google.early = -1;   // use Google's own alarms
+	string r1 = merge_events(evs, "url");
+	println("first merge: " + r1);
+
+	Reminder@ d = find_text("Dentist, Dr. Lee");
+	check(@d != null && d.start_dn == t + 2 && d.minutes == 900 && d.repeat == REPEAT_ONCE && d.early == 30, "dentist");
+	Reminder@ g = find_text("Grandma visits and stays for a really long time so this line has to fold");
+	check(@g != null && g.all_day() && g.start_dn == t + 3, "folded all-day event");
+	Reminder@ b = find_text("Band practice");
+	check(@b != null && b.repeat == REPEAT_WEEKLY && b.minutes == 1140 && b.on_day(t + 7), "weekly stays one repeating reminder");
+	check(count_text("Walk") >= 50 && count_text("Walk") <= 54, "Mon Wed Fri spelled out: " + count_text("Walk"));
+	bool walk_ok = true;
+	for (uint i = 0; i < g_book.items.length(); i++) {
+		if (g_book.items[i].text != "Walk") continue;
+		int w = weekday_of(g_book.items[i].start_dn);
+		if (w != 1 && w != 3 && w != 5) walk_ok = false;
+	}
+	check(walk_ok, "walks only on Mon Wed Fri");
+	check(count_text("Pills") == 3, "count 3: " + count_text("Pills"));
+	check(count_text("Class") == 3, "class minus skipped and moved days: " + count_text("Class"));
+	Reminder@ mv = find_text("Class moved");
+	check(@mv != null && mv.start_dn == t + 2 && mv.minutes == 840, "moved class");
+	check(@find_text("Cancelled thing") == null, "cancelled left out");
+	check(@find_text("Long ago") == null, "old event left out");
+	bool club_ok = count_text("Club") >= 3;
+	for (uint i = 0; i < g_book.items.length(); i++) {
+		if (g_book.items[i].text != "Club") continue;
+		int s = g_book.items[i].start_dn;
+		if (s != nth_weekday(dn_year(s), dn_month(s), 2, 2)) club_ok = false;
+	}
+	check(club_ok, "second Tuesdays");
+
+	// Merge the same again: nothing changes.
+	int before = g_book.items.length();
+	string r2 = merge_events(parse_ics(ics), "url");
+	check(r2.find("0 new, 0 changed, 0 removed") == 0 && g_book.items.length() == before, "second merge changes nothing: " + r2);
+
+	// Saved and read back.
+	g_book.load();
+	check(int(g_book.items.length()) == before, "reminders saved");
+	load_google_links();
+	check(is_google_reminder(find_text("Dentist, Dr. Lee")), "dentist is from Google");
+
+	// A file merge, then the address again: file events stay.
+	string file_ics = "BEGIN:VCALENDAR\r\n" + ev("party@x", "DTSTART;VALUE=DATE:" + ics_day(t + 9) + "\r\nSUMMARY:Party\r\n") + "END:VCALENDAR\r\n";
+	merge_events(parse_ics(file_ics), "file");
+	check(@find_text("Party") != null, "file event added");
+
+	// Deleted in Google: gone here. Deleted here: stays away. Changed in Google: changed here.
+	string ics2 = ics.replace("SUMMARY:Band practice", "SUMMARY:Band practice at Sam's", false);
+	int cut = ics2.find("BEGIN:VEVENT\r\nUID:one@google.com");
+	int end_at = ics2.find("END:VEVENT\r\n", cut) + 12;
+	ics2 = ics2.substr(0, cut) + ics2.substr(end_at);
+	Reminder@ gr = find_text("Grandma visits and stays for a really long time so this line has to fold");
+	google_forget(gr);
+	g_book.remove(gr);
+	string r3 = merge_events(parse_ics(ics2), "url");
+	println("third merge: " + r3);
+	check(@find_text("Dentist, Dr. Lee") == null, "deleted in Google, removed here");
+	check(@find_text("Grandma visits and stays for a really long time so this line has to fold") == null, "deleted here stays away");
+	check(@find_text("Band practice at Sam's") != null && @find_text("Band practice") == null, "renamed in Google");
+	check(@find_text("Party") != null, "file event kept after address merge");
+
+	// Your own reminder, then save for Google.
+	Reminder mine;
+	mine.text = "Call mom, Sunday";
+	mine.start_dn = t + 1;
+	mine.minutes = 1020;
+	mine.repeat = REPEAT_WEEKLY;
+	mine.early = 15;
+	g_book.add(mine);
+	int n;
+	string path = export_reminders(g_folder + "/export.ics", "tester", n);
+	string out_text = file_get_contents(path);
+	check(n == 1, "only my own reminder saved, got " + n);
+	check(out_text.find("SUMMARY:Call mom\\, Sunday") >= 0 && out_text.find("RRULE:FREQ=WEEKLY") >= 0 && out_text.find("TRIGGER:-PT15M") >= 0, "export text");
+	GEvent@[]@ back = parse_ics(out_text);
+	check(back.length() == 1 && back[0].summary == "Call mom, Sunday" && back[0].minutes == 1020 && back[0].dn == t + 1, "export reads back");
+
+	// Not ringing.
+	g_google.ring = false;
+	merge_events(parse_ics(ics2), "url");
+	check(find_text("Band practice at Sam's").last_rung == GOOGLE_SILENT, "silent when ringing is off");
+	int64 o;
+	Reminder@ due = g_book.due_now(abs_minutes(t, 1140), o);
+	check(@due == null || due.text == "Call mom, Sunday", "silent events never due");
+
+	// Stop merging.
+	GEvent@[] none;
+	merge_events(none, "none");
+	check(g_book.items.length() == 1 && g_book.items[0].text == "Call mom, Sunday", "stop removes only Google events");
+
+	println(checks + " checks, " + fails + " failed.");
+	exit(fails == 0 ? 0 : 1);
+}

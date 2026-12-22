@@ -6,7 +6,7 @@
 # It makes a player and signs in, rings a reminder, walks the calendar,
 # adds a reminder, plays a holiday game and Memory Match, looks at the
 # saved progress, and saves pictures in tests/shots/.
-# Run: nix-shell -p 'python3.withPackages(p:[p.pygobject3])' dbus xvfb pulseaudio xdotool imagemagick --run tests/linux_check.sh
+# Run: nix-shell -p 'python3.withPackages(p:[p.pygobject3])' dbus xvfb pulseaudio xdotool xclip imagemagick --run tests/linux_check.sh
 # It tests result/bin/holiday-season-fun, so run nix-build first.
 set -u
 HERE=$(cd "$(dirname "$0")/.." && pwd)
@@ -24,7 +24,7 @@ LOG=$T/spoken.txt; : > "$LOG"
 printf 'pcm.!default { type null }\n' > "$T/asound.conf"; export ALSA_CONFIG_PATH=$T/asound.conf
 G=""; FL=""; SPD=""; XVFB=""; PA=""
 # Stops only the process numbers this test started, even if it ends early.
-cleanup() { kill $G $FL $SPD $XVFB $PA 2>/dev/null; sleep 1; kill -9 $G 2>/dev/null; }
+cleanup() { kill $G $FL $SPD $XVFB $PA ${CLIP:-} 2>/dev/null; sleep 1; kill -9 $G 2>/dev/null; }
 trap cleanup EXIT
 pulseaudio -n --daemonize=no --exit-idle-time=-1 -L module-null-sink -L module-native-protocol-unix >/dev/null 2>&1 & PA=$!
 python3 "$HERE/tests/fake_linda.py" "$LOG" & FL=$!
@@ -38,8 +38,13 @@ export PATH="$T/bin:$PATH" SPEECHD_ADDRESS="unix_socket:$T/run/speechd.sock"
 # gets it, and it rings.
 D=$XDG_DATA_HOME/SonaGroop/HolidaySeasonFun; mkdir -p "$D"
 printf '1\t%s\t%s\tonce\t0\t0\t0\tTest bell\n' "$(date +%F)" "$(date +%H:%M)" > "$D/reminders.txt"
+# A calendar file in Downloads, as Google Calendar's Export gives.
+mkdir -p "$HOME/Downloads" "$HOME/Desktop"
+printf 'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:a@google.com\r\nDTSTART:%sT180000\r\nSUMMARY:Choir practice\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n' "$(date -d tomorrow +%Y%m%d)" > "$HOME/Downloads/calendar.ics"
 sleep 2
 export DISPLAY=:88
+# A public Google calendar address on the clipboard (the US holidays one).
+echo -n "https://calendar.google.com/calendar/ical/en.usa%23holiday%40group.v.calendar.google.com/public/basic.ics" | xclip -quiet -selection clipboard & CLIP=$!
 k() { for key in "$@"; do xdotool key "$key"; sleep 0.5; done; }
 "$APP" >"$T/app.log" 2>&1 & G=$!
 sleep 5
@@ -79,18 +84,27 @@ k Down; sleep 0.8; k Return; sleep 1.2
 import -window root "$SHOTS/8-memory.png"
 k Escape; sleep 1; k Down Down Return; sleep 2.5     # pause, stop
 k Escape; sleep 1; k Escape; sleep 1.5
-k Down Down Down Down Down Down Down Down Return; sleep 1.5   # Player
+k Down Down Down Down Down Down Down Down Down Return; sleep 1.5   # Player
 k Return; sleep 1.5                                  # My progress
 import -window root "$SHOTS/9-progress.png"
 k Escape; sleep 1; k Escape; sleep 1
 k Down Down Down Down Down Down Down Return; sleep 1.5   # Holidays this year
 import -window root "$SHOTS/10-holidays.png"
 k Escape; sleep 1
+k Down Down Down Down Down Down Down Down Return; sleep 1.5   # Google Calendar
+import -window root "$SHOTS/11-google.png"
+k Down Down Return; sleep 1.5                        # Merge a calendar file
+k Return; sleep 2                                    # the file in Downloads
+k Down Down Down Return; sleep 1.5                   # Save my reminders for Google
+k Return; sleep 1.5                                  # Paste my Google Calendar address
+k Return; sleep 8                                    # use the address I copied
+import -window root "$SHOTS/12-google-merged.png"
+k Escape; sleep 1
 sleep 1; cleanup; trap - EXIT
 fail=0
-for want in "Welcome to Holiday Season Fun" "Signed in as Tester" "evening, Tester\|morning, Tester\|afternoon, Tester" "Reminder: Test bell" "Calendar. Left and Right" "Saved. Take my medicine" "Upcoming reminders" "Choose a level" "level 1. Goal" "Level 1. Get ready" "Game stopped" "Memory Match, level 1" "Row 1, card 2" "Tester's progress" "Holidays, soonest first"; do
+for want in "Welcome to Holiday Season Fun" "Signed in as Tester" "evening, Tester\|morning, Tester\|afternoon, Tester" "Reminder: Test bell" "Calendar. Left and Right" "Saved. Take my medicine" "Upcoming reminders" "Choose a level" "level 1. Goal" "Level 1. Get ready" "Game stopped" "Memory Match, level 1" "Row 1, card 2" "Tester's progress" "Holidays, soonest first" "Google Calendar. Not merged" "Merged the file. 1 new" "Saved 2 reminders to" "You copied a calendar address" "Merged with Google Calendar. [0-9]* new"; do
   grep -q "SAY: .*$want" "$LOG" && echo "ok: $want" || { echo "MISSING: $want"; fail=1; }
 done
-P=$D/players/Tester; grep -q "Test bell" "$P/reminders.txt" && grep -q "Take my medicine" "$P/reminders.txt" && grep -q "played.memory_gifts=1" "$P/progress.txt" && grep -q "^Tester" "$D/players.txt" && echo "ok: player, reminders and progress saved" || { echo "MISSING: saved reminders"; fail=1; }
+P=$D/players/Tester; grep -q "Test bell" "$P/reminders.txt" && grep -q "Take my medicine" "$P/reminders.txt" && grep -q "played.memory_gifts=1" "$P/progress.txt" && grep -q "^Tester" "$D/players.txt" && grep -q "Choir practice" "$P/reminders.txt" && grep -q "Christmas Day" "$P/reminders.txt" && grep -q "BEGIN:VEVENT" "$HOME/Desktop/holiday-season-fun-reminders.ics" && echo "ok: player, reminders and progress saved" || { echo "MISSING: saved reminders"; fail=1; }
 [ $fail = 0 ] && echo "Holiday Season Fun check passed. Pictures are in tests/shots." || { echo "Holiday Season Fun check failed. Heard:"; grep -v INTERRUPT "$LOG" | sed -n "/Memory Match, for every/,/Row 1, card 2/p" | head -30; echo "Program output:"; tail -20 "$T/app.log"; }
 exit $fail

@@ -1,4 +1,4 @@
-Holiday Season Fun v1.0.1
+Holiday Season Fun v1.1.0
 A talking calendar with reminders, a game for every holiday and season,
 and Memory Match for each, with 60 levels in every game
 for Windows (NVDA), Linux and Sona (Linda or Orca), and Android (TalkBack)
@@ -24,6 +24,33 @@ WHAT IT DOES
   Holiday Season Fun open for reminders to ring.
 - 23 holidays, each with its date for any year (Easter and Thanksgiving
   too), a few words about it, and its game.
+
+GOOGLE CALENDAR
+New in 1.1.0. Choose Google Calendar in the main menu to merge your Google
+Calendar events into Holiday Season Fun. No Google sign-in is needed.
+1. On a computer, open calendar.google.com in a web browser.
+2. Open Settings. Under Settings for my calendars, choose your calendar,
+   then Integrate calendar.
+3. Copy the Secret address in iCal format. It ends in basic.ics. Keep it
+   private: anyone with it can read your calendar.
+4. In Holiday Season Fun choose Google Calendar, then Paste my Google
+   Calendar address. If you copied it, it is used right away. You can also
+   press Control V in the typing field.
+Your events show on the calendar and ring like reminders. Holiday Season
+Fun merges again when you sign in and every 30 minutes while it is open.
+Events changed or deleted in Google change or go away here too. If you
+change or delete a Google event in Holiday Season Fun, it stays the way you
+left it. You can turn ringing off (the events just show), choose how early
+new events warn you, or stop merging and remove them all.
+Also there:
+- Merge a calendar file (.ics) from Downloads, Desktop or Documents, for
+  example from Google Calendar's Settings, Import and export, Export. These
+  events are added once and do not update.
+- Save my reminders for Google Calendar to import: writes
+  holiday-season-fun-reminders.ics to your Desktop. In Google Calendar on
+  the web, Settings, Import and export, import that file.
+Merging is one way, from Google into Holiday Season Fun; it never changes
+your Google Calendar. Repeating events are filled in 120 days ahead.
 
 THE GAMES
 ---------
@@ -117,7 +144,7 @@ BUILD
 -----
 Sounds: nix-shell -p 'python3.withPackages(p: [p.numpy])' --run 'python3 tools/generate_sounds.py'
 Every sound is made from scratch: uncompressed 24-bit, 48,000 Hz WAV.
-Tests: nvgt tests/test_dates.nvgt
+Tests: nvgt tests/test_dates.nvgt and nvgt tests/test_google.nvgt
 Linux: nvgt -c -plinux holiday_season_fun.nvgt, then nix-build
 Windows: nvgt -c -pwindows holiday_season_fun.nvgt
 Android: nvgt -c -pandroid holiday_season_fun.nvgt
