@@ -1,9 +1,9 @@
 [build]
-output_basename = HolidaySeasonsFun
-product_name = Holiday & Seasons Fun
-product_identifier = com.sonagroop.holidayseasonsfun
-product_version = 1.0.0
-product_version_semantic = 1.0.0
+output_basename = HolidaySeasonFun
+product_name = Holiday Season Fun
+product_identifier = com.sonagroop.holidayseasonfun
+product_version = 1.0.1
+product_version_semantic = 1.0.1
 windows_bundle = 3
 
 [scripting]

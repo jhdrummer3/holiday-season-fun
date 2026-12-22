@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
-"""Holiday & Seasons Fun reminder helper for Linux and Sona.
+"""Holiday Season Fun reminder helper for Linux and Sona.
 
-Rings Holiday & Seasons Fun reminders while Holiday & Seasons Fun itself is closed: plays the
+Rings Holiday Season Fun reminders while Holiday Season Fun itself is closed: plays the
 reminder chime, says the reminder aloud (spd-say), and shows a note
 (notify-send). A systemd user timer runs it once a minute; install-local.sh
-sets that up. While Holiday & Seasons Fun is open it rings reminders itself, so this
-helper does nothing then (Holiday & Seasons Fun writes running.txt every 30 seconds).
+sets that up. While Holiday Season Fun is open it rings reminders itself, so this
+helper does nothing then (Holiday Season Fun writes running.txt every 30 seconds).
 
 Each signed-in player has their own reminders.txt (players/NAME/), and
 this helper rings them all. It reads and writes the same files as
-Holiday & Seasons Fun:
+Holiday Season Fun:
 id, date, time, repeat, minutes early, last rung, snoozed until, words.
 
-Run by hand:  holiday-seasons-fun-reminders          (ring what is due now)
-              holiday-seasons-fun-reminders --list   (say nothing, print what is due)
+Run by hand:  holiday-season-fun-reminders          (ring what is due now)
+              holiday-season-fun-reminders --list   (say nothing, print what is due)
 """
 
 import calendar
@@ -22,9 +22,9 @@ import os
 import subprocess
 import sys
 
-FOLDER = os.path.join(os.environ.get("XDG_DATA_HOME", os.path.expanduser("~/.local/share")), "SonaGroop", "HolidaySeasonsFun")
+FOLDER = os.path.join(os.environ.get("XDG_DATA_HOME", os.path.expanduser("~/.local/share")), "SonaGroop", "HolidaySeasonFun")
 HEARTBEAT = os.path.join(FOLDER, "running.txt")
-SOUND = os.environ.get("HOLIDAY_FUN_SOUND", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "share", "holiday-seasons-fun", "sounds", "reminder.wav"))
+SOUND = os.environ.get("HOLIDAY_FUN_SOUND", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "share", "holiday-season-fun", "sounds", "reminder.wav"))
 REPEATS = ["once", "daily", "weekly", "monthly", "yearly"]
 EPOCH = datetime.date(1970, 1, 1)
 
@@ -136,12 +136,12 @@ def ring(r, occ, today):
             except (OSError, subprocess.SubprocessError):
                 continue
     try:
-        subprocess.Popen(["notify-send", "--app-name=Holiday & Seasons Fun", "--urgency=critical", "Holiday & Seasons Fun", msg],
+        subprocess.Popen(["notify-send", "--app-name=Holiday Season Fun", "--urgency=critical", "Holiday Season Fun", msg],
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except OSError:
         pass
     try:
-        subprocess.run(["spd-say", "--wait", "--application-name", "Holiday & Seasons Fun", msg], timeout=60,
+        subprocess.run(["spd-say", "--wait", "--application-name", "Holiday Season Fun", msg], timeout=60,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
         pass

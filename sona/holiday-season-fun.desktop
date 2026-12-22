@@ -1,9 +1,9 @@
 [Desktop Entry]
 Type=Application
-Name=Holiday & Seasons Fun
+Name=Holiday Season Fun
 GenericName=Talking Calendar and Holiday Games
 Comment=A talking calendar with reminders, and a game for every holiday
-Exec=holiday-seasons-fun
+Exec=holiday-season-fun
 Icon=x-office-calendar
 Terminal=false
 Categories=Game;Office;Calendar;

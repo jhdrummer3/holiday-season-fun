@@ -1,4 +1,4 @@
-Holiday & Seasons Fun v1.0.0
+Holiday Season Fun v1.0.1
 A talking calendar with reminders, a game for every holiday and season,
 and Memory Match for each, with 60 levels in every game
 for Windows (NVDA), Linux and Sona (Linda or Orca), and Android (TalkBack)
@@ -19,9 +19,9 @@ WHAT IT DOES
   "all day", how often (once, every day, week, month or year), and whether
   to warn you early (5 minutes up to 1 day before). A chime plays and the
   reminder is spoken. Snooze for 10 minutes or 1 hour.
-- On Linux and Sona, reminders ring even while Holiday & Seasons Fun is closed: a
+- On Linux and Sona, reminders ring even while Holiday Season Fun is closed: a
   chime, a spoken message and a pop-up note. On Windows and Android, keep
-  Holiday & Seasons Fun open for reminders to ring.
+  Holiday Season Fun open for reminders to ring.
 - 23 holidays, each with its date for any year (Easter and Thanksgiving
   too), a few words about it, and its game.
 
@@ -98,8 +98,8 @@ reach the game. A three-finger double tap chooses where speech goes.
 WHERE THINGS ARE KEPT
 ---------------------
 Everything is in the app folder, one folder for each player:
-Linux: ~/.local/share/SonaGroop/HolidaySeasonsFun/players/NAME
-Windows: %APPDATA%\SonaGroop\HolidaySeasonsFun\players\NAME
+Linux: ~/.local/share/SonaGroop/HolidaySeasonFun/players/NAME
+Windows: %APPDATA%\SonaGroop\HolidaySeasonFun\players\NAME
 reminders.txt (one reminder per line), progress.txt (levels and best
 scores) and settings.cfg are plain text. players.txt lists the players; a
 PIN is kept only as a check code, never as the PIN itself. A PIN keeps
@@ -109,7 +109,7 @@ security.
 INSTALL ON SONA OR LINUX
 ------------------------
 From this folder: sona/install-local.sh
-It adds Holiday & Seasons Fun to the menu under Games, and starts the reminder helper (a systemd user timer that checks
+It adds Holiday Season Fun to the menu under Games, and starts the reminder helper (a systemd user timer that checks
 once a minute). To remove it: sona/install-local.sh remove
 Your reminders stay.
 
@@ -118,8 +118,8 @@ BUILD
 Sounds: nix-shell -p 'python3.withPackages(p: [p.numpy])' --run 'python3 tools/generate_sounds.py'
 Every sound is made from scratch: uncompressed 24-bit, 48,000 Hz WAV.
 Tests: nvgt tests/test_dates.nvgt
-Linux: nvgt -c -plinux holiday_seasons_fun.nvgt, then nix-build
-Windows: nvgt -c -pwindows holiday_seasons_fun.nvgt
-Android: nvgt -c -pandroid holiday_seasons_fun.nvgt
+Linux: nvgt -c -plinux holiday_season_fun.nvgt, then nix-build
+Windows: nvgt -c -pwindows holiday_season_fun.nvgt
+Android: nvgt -c -pandroid holiday_season_fun.nvgt
 
 License: GNU Affero General Public License 3 or later, see LICENSE.

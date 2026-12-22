@@ -1,4 +1,4 @@
-// Holiday & Seasons Fun: dates, times and holidays.
+// Holiday Season Fun: dates, times and holidays.
 // A day is kept as a "day number": days since January 1, 1970. That makes it
 // easy to move by days, weeks and months and to count days between dates.
 

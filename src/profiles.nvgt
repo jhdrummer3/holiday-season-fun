@@ -1,4 +1,4 @@
-// Holiday & Seasons Fun: players. Each player signs in with a name, and a
+// Holiday Season Fun: players. Each player signs in with a name, and a
 // PIN if they want one. Each player has their own reminders, settings,
 // unlocked levels and best scores, kept in players/<name>/.
 
@@ -26,7 +26,7 @@ string safe_name(const string&in n) {
 }
 
 string pin_hash(const string&in name, const string&in pin) {
-	return string_hash_sha256("holiday-seasons-fun:" + name.lower() + ":" + pin);
+	return string_hash_sha256("holiday-season-fun:" + name.lower() + ":" + pin);
 }
 
 string players_path() { return g_root + "/players.txt"; }
@@ -47,7 +47,7 @@ void load_players() {
 }
 
 void save_players() {
-	string s = "# Holiday & Seasons Fun players: name, PIN check (tab separated)\n";
+	string s = "# Holiday Season Fun players: name, PIN check (tab separated)\n";
 	for (uint i = 0; i < g_players.length(); i++) s += g_players[i].name + "\t" + g_players[i].pin_hash + "\n";
 	file_put_contents(players_path(), s);
 }
@@ -186,7 +186,7 @@ bool sign_in() {
 	load_players();
 	while (true) {
 		if (g_players.length() == 0) {
-			say("Welcome to Holiday & Seasons Fun! First, let's make your player, so your reminders and your game progress are saved for you.", true);
+			say("Welcome to Holiday Season Fun! First, let's make your player, so your reminders and your game progress are saved for you.", true);
 			wait(500);
 			menu@ w = make_menu("Welcome! Make your player to begin." + nav_hint());
 			w.add_item("Make my player", "new");

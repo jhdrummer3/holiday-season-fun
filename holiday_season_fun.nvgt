@@ -1,4 +1,4 @@
-// Holiday & Seasons Fun: a talking calendar with reminders, a game for every
+// Holiday Season Fun: a talking calendar with reminders, a game for every
 // holiday and season, and Memory Match for each, with 60 levels per game.
 // Players sign in, and each player's reminders and progress are saved.
 // For Windows, Linux and Sona, and Android, made with NVGT.
@@ -19,8 +19,8 @@
 #include "src/memory_seasons.nvgt"
 #include "src/profiles.nvgt"
 
-const string VERSION = "1.0.0";
-const string APP_NAME = "Holiday & Seasons Fun";
+const string VERSION = "1.0.1";
+const string APP_NAME = "Holiday Season Fun";
 
 string g_folder;           // where reminders, scores and settings are kept
 ReminderBook g_book;
@@ -874,7 +874,7 @@ bool main_menu() {
 }
 
 void main() {
-	g_root = get_preferences_path("SonaGroop", "HolidaySeasonsFun");
+	g_root = get_preferences_path("SonaGroop", "HolidaySeasonFun");
 	if (!directory_exists(g_root)) directory_create(g_root);
 	g_folder = g_root;
 	g_book.folder = g_root;

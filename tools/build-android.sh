@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds HolidaySeasonsFun.apk with NVGT on NixOS.
+# Builds HolidaySeasonFun.apk with NVGT on NixOS.
 # Needs: the Android SDK from ~/open-world-android/android/sdk.nix, NVGT in
 # ~/Downloads/nvgt, and the signing key ~/.nvgt_android.keystore (made by
 # NVGT; keep it, or updates will not install over the old app).
@@ -8,12 +8,6 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 SDKNIX=${SDKNIX:-$HOME/open-world-android/android/sdk.nix}
-# Android's app list reads the name from XML, where "&" must be "&amp;".
-# Change it only for this build, and put the settings file back after.
-SETTINGS=$(cat .nvgtrc)
-trap 'printf "%s\n" "$SETTINGS" > .nvgtrc' EXIT
-sed -i 's/^product_name = Holiday & Seasons Fun$/product_name = Holiday \&amp; Seasons Fun/' .nvgtrc
-grep -q "&amp;" .nvgtrc
 nix-shell "$SDKNIX" --run '
   set -euo pipefail
   REAL=$ANDROID_HOME
@@ -27,6 +21,6 @@ nix-shell "$SDKNIX" --run '
   chmod +x "$S/build-tools/35.0.0/aapt2"
   export ANDROID_HOME=$S ANDROID_SDK_ROOT=$S
   export LD_LIBRARY_PATH=$(nix-build "<nixpkgs>" -A dbus.lib --no-out-link)/lib:$(nix-build "<nixpkgs>" -A libarchive.lib --no-out-link)/lib
-  ~/Downloads/nvgt/nvgt -c -pandroid holiday_seasons_fun.nvgt
+  ~/Downloads/nvgt/nvgt -c -pandroid holiday_season_fun.nvgt
 '
-ls -la HolidaySeasonsFun.apk
+ls -la HolidaySeasonFun.apk

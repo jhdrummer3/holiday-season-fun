@@ -1,4 +1,4 @@
-// Holiday & Seasons Fun reminders: what, when, how often, and how early to warn.
+// Holiday Season Fun reminders: what, when, how often, and how early to warn.
 // They are kept in reminders.txt, one per line, so the small Linux helper
 // (tools/holiday-fun-reminders) can ring them while the program is closed.
 // Each line: id, date, time, repeat, minutes early, last rung, snoozed until,
@@ -154,7 +154,7 @@ class ReminderBook {
 	}
 
 	void save() {
-		string s = "# Holiday & Seasons Fun reminders. id, date, time, repeat, minutes early, last rung, snoozed until, words (tab separated)\n";
+		string s = "# Holiday Season Fun reminders. id, date, time, repeat, minutes early, last rung, snoozed until, words (tab separated)\n";
 		for (uint i = 0; i < items.length(); i++) s += items[i].to_line() + "\n";
 		file_put_contents(path() + ".new", s);
 		if (file_exists(path())) file_delete(path());

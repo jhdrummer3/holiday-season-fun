@@ -6,7 +6,7 @@
 # Run: nix-shell -p 'python3.withPackages(p:[p.pygobject3])' dbus xvfb pulseaudio xdotool imagemagick --run tests/all_games_check.sh
 set -u
 HERE=$(cd "$(dirname "$0")/.." && pwd)
-APP=${APP:-$HERE/result/bin/holiday-seasons-fun}
+APP=${APP:-$HERE/result/bin/holiday-season-fun}
 if [ -z "${HF_PRIVATE:-}" ]; then
   T=$(mktemp -d /tmp/hftest.XXXX); mkdir -p "$T/run" "$T/home"; chmod 700 "$T/run"
   unset DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS

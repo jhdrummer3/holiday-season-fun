@@ -1,7 +1,7 @@
 # Built programs and local test output
 *.exe
 *.zip
-HolidaySeasonsFun/
+HolidaySeasonFun/
 dist/
 build/
 *.tar.gz

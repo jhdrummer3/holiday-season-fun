@@ -1,4 +1,4 @@
-// Holiday & Seasons Fun pictures, mouse and computer touch screens.
+// Holiday Season Fun pictures, mouse and computer touch screens.
 // Everything is spoken too; the pictures are for people who can see.
 // Menus can be clicked or tapped, and the calendar shows a month.
 
@@ -91,7 +91,7 @@ class Screen {
 	timer settle;
 	// For the calendar picture.
 	int cal_dn = -1;
-	string heading = "Holiday & Seasons Fun";
+	string heading = "Holiday Season Fun";
 	string subheading = "";
 
 	void setup(game_window@ w) {
