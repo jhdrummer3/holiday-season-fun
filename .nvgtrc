@@ -2,8 +2,8 @@
 output_basename = HolidaySeasonFun
 product_name = Holiday Season Fun
 product_identifier = com.sonagroop.holidayseasonfun
-product_version = 1.0.1
-product_version_semantic = 1.0.1
+product_version = 1.1.0
+product_version_semantic = 1.1.0
 windows_bundle = 3
 
 [scripting]

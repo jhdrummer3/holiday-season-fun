@@ -21,7 +21,7 @@ in stdenv.mkDerivation {
   inherit version;
   src = if bundle != null then bundle else fetchurl {
     url = "https://github.com/sona-groop/holiday-season-fun/releases/download/v${version}/HolidaySeasonFun-Linux.tar.gz";
-    hash = "sha256-v1WA7bd+st9OK11lJm3cRsUqeQf0tWCi03B7eDfzmTY=";
+    hash = "sha256-Eai4EhoN6/+MvRAzQCkY6y8BDtJajuEneLJs7z+qlcQ=";
   };
   sourceRoot = ".";
   nativeBuildInputs = [ makeWrapper ];
