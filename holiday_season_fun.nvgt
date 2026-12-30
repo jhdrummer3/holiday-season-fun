@@ -386,7 +386,10 @@ void reminder_menu(Reminder@ r) {
 			if (rp >= 0) r.repeat = rp;
 		} else if (c == "early") {
 			int e = pick_early(r.early);
-			if (e >= 0) r.early = e;
+			if (e >= 0) {
+				r.early = e;
+				r.last_rung = 0;      // it rings now, also if it was quiet
+			}
 		} else if (c == "delete") {
 			menu@ y = make_menu("Delete " + r.text + "?");
 			y.add_item("No, keep it", "no");
@@ -404,11 +407,14 @@ void reminder_menu(Reminder@ r) {
 		if (c != "hear") {
 			// A Google event you change here becomes your own reminder.
 			if (from_google) google_keep_as_mine(r);
-			r.last_rung = 0;
-			r.snooze_until = 0;
-			// Do not ring for a time already past today.
-			int occ = r.next_day(today_dn());
-			if (occ == today_dn() && abs_minutes(occ, r.ring_minutes()) <= abs_now()) r.last_rung = abs_minutes(occ, r.ring_minutes());
+			// A Google event set not to ring stays quiet when something else is changed.
+			if (r.last_rung != GOOGLE_SILENT) {
+				r.last_rung = 0;
+				r.snooze_until = 0;
+				// Do not ring for a time already past today.
+				int occ = r.next_day(today_dn());
+				if (occ == today_dn() && abs_minutes(occ, r.ring_minutes()) <= abs_now()) r.last_rung = abs_minutes(occ, r.ring_minutes());
+			}
 			g_book.save();
 			sfx("saved");
 		}
